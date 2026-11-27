@@ -13,6 +13,9 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 
+from .suite_native import OPENCODE_EXPORT_CONFIRMED_LIMIT, OUTPUT_LIMIT_NO_ANSWER
+
+
 @dataclass(frozen=True)
 class Block:
     name: str
@@ -97,7 +100,7 @@ def preflight(blocks, args, binary):
         raise ValueError("the harness network must be a dedicated internal Docker bridge")
     image = docker_check("image", "inspect", "--format", "{{.Id}}", args.image)
     from .suite_adapter import container_args
-    needs_python = any(block.mode in {"source", "session"} and args.agent in {"codex", "opencode", "pi"}
+    needs_python = any(block.mode in {"source", "session"} and args.agent in {"codex", "opencode", "pi", "claude-code"}
                        for block in blocks)
     probe = ["python3", "-c", "import shutil,sys;sys.exit(not shutil.which(sys.argv[1]))", binary]
     if not needs_python:
@@ -147,8 +150,13 @@ def summary(output, returncode, agent=None):
             records = [json.loads(line) for line in stream]
     except (OSError, ValueError):
         pass
-    failure = next((r for r in reversed(records)
-                    if r.get("code") not in {"provider_http", "process_guard_verified"}), None)
+    informational = {"provider_http", "process_guard_verified", OUTPUT_LIMIT_NO_ANSWER, OPENCODE_EXPORT_CONFIRMED_LIMIT}
+    failure = next((r for r in reversed(records) if r.get("code") not in informational), None)
+    limit_count = sum(r.get("code") == OUTPUT_LIMIT_NO_ANSWER for r in records)
+    answer_diagnostic = {"output_limit_no_answer_count": limit_count} if limit_count else {}
+    export_count = sum(r.get("code") == OPENCODE_EXPORT_CONFIRMED_LIMIT for r in records)
+    if export_count:
+        answer_diagnostic["opencode_export_confirmed_limit_count"] = export_count
     last_http = next((r["http_status"] for r in reversed(records) if "http_status" in r), None)
     extra = {"native_diagnostic": failure} if failure else {}
     if last_http is not None:
@@ -162,30 +170,43 @@ def summary(output, returncode, agent=None):
         report = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"status": "technical_error", "score": None,
-                "reason": failure["code"] if failure else "missing_or_invalid_runner_report", **extra}
+                "reason": failure["code"] if failure else "missing_or_invalid_runner_report",
+                **extra, **answer_diagnostic}
     if not isinstance(report, dict):
         return {"status": "technical_error", "score": None, "reason": "invalid_runner_report"}
     score = report.get("modes", {}).get("code", report)
     technical = score.get("status") in {"error", "technical_error"} or bool(report.get("technical_errors"))
-    technical |= bool(returncode and not report.get("agent_errors"))
+    agent_error = score.get("status") == "agent_error" or bool(report.get("agent_errors"))
+    technical |= bool(returncode and not agent_error)
     relative = str(path.relative_to(output.parent))
     value = score.get("score")
     maximum = score.get("max_score")
     if report.get("task", "").startswith("02-maze-") and "suite" not in report:
         value, maximum = int(report.get("status") == "solved"), 1
-    if "technical_errors" in report and agent in {"codex", "opencode", "pi"}:
+    items = report.get("items", [])
+    reason = score.get("reason") or next((item["reason"] for item in items if item.get("reason")), None)
+    if "technical_errors" in report and agent in {"codex", "opencode", "pi", "claude-code"}:
         from . import suite_native
-        for row in report.get("items", []):
+        from .gateway import gateway_failure
+
+        for row in items:
             log = output / row["artifacts"] / "stdout.log"
-            if log.is_file() and suite_native.event_failure(suite_native.events(log.read_bytes())):
-                technical = True
-    reason = score.get("reason") or next(
-        (item["reason"] for item in report.get("items", []) if item.get("reason")), None)
+            if log.is_file():
+                data = log.read_bytes()
+                if gateway_failure(row.get("returncode"), "", data.decode(errors="replace")):
+                    technical, reason = True, "gateway"
+                    break
+                if suite_native.event_failure(suite_native.events(data)):
+                    technical = True
+    if technical and reason is None:
+        reason = next((item["code"] for item in items
+                       if item.get("status") == "technical_error" and item.get("code")), None)
     return {
-        "status": "technical_error" if technical else ("agent_error" if report.get("agent_errors") else "complete"),
+        "status": "technical_error" if technical else ("agent_error" if agent_error else "complete"),
         "score": None if technical else value, "max_score": maximum, "artifact": relative,
         "reason": failure["code"] if technical and failure else reason,
         **(extra if technical else {}),
+        **answer_diagnostic,
     }
 
 
@@ -194,7 +215,7 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--all", action="store_true")
     selection.add_argument("--select", metavar="FAMILY[,BLOCK…]")
-    parser.add_argument("--agent", choices=("codex", "opencode", "pi"))
+    parser.add_argument("--agent", choices=("codex", "opencode", "pi", "claude-code"))
     parser.add_argument("--model", help="model ID or provider/model selector for the native CLI")
     parser.add_argument("--model-label", help="resolved model name when the selector is an alias")
     parser.add_argument("--image", default=os.environ.get("SPATIAL_AGENT_IMAGE"), help="local configured harness image")
@@ -209,8 +230,8 @@ def main(argv=None):
     args.command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if bool(args.agent) == bool(args.command):
         parser.error("specify one of --agent NAME or -- COMMAND")
-    if args.agent in {"codex", "opencode"} and not args.model:
-        parser.error("specify --model for Codex/OpenCode")
+    if args.agent in {"codex", "opencode", "claude-code"} and not args.model:
+        parser.error("specify --model for Codex/OpenCode/Claude Code")
     if args.agent == "opencode" and "/" not in args.model:
         parser.error("OpenCode requires --model PROVIDER/MODEL, as configured in the image")
     if args.model and not args.agent:
@@ -228,11 +249,15 @@ def main(argv=None):
         for block in blocks:
             if block.mode in {"source", "session"} and not args.agent:
                 raise ValueError(f"{block.name} needs a {block.mode} transport; the selected CLI has none")
-        command = [args.agent] if args.agent else args.command
+            if block.mode == "session" and args.agent == "claude-code":
+                raise ValueError(f"{block.name} needs a session transport; Claude Code has only file and source profiles")
+        command = ["claude" if args.agent == "claude-code" else args.agent] if args.agent else args.command
         if args.dry_run:
             print(json.dumps({"agent": args.agent or "external", "model_selector": args.model, "smoke": args.smoke,
                               "blocks": [{"id": b.name, "family": b.family, "transport": b.mode,
-                                          "options": options(b, args.smoke, args.seed)} for b in blocks]}, indent=2))
+                                          "options": options(b, args.smoke, args.seed),
+                                          **({"response_format": "codex-schema" if args.agent == "codex" else "prompt-json"}
+                                             if b.mode == "source" else {})} for b in blocks]}, indent=2))
             return 0
         if not args.image or not args.output:
             raise ValueError("--image (or SPATIAL_AGENT_IMAGE) and --output are required")
@@ -248,7 +273,9 @@ def main(argv=None):
               "executable": command[0], "model_selector": args.model,
               "model": args.model_label or args.model, "agent_version": version,
               "image_id": image, "network": args.network, "smoke": args.smoke,
-              "blocks": [{"id": b.name, "status": "pending", "options": options(b, args.smoke, args.seed)} for b in blocks]}
+              "blocks": [{"id": b.name, "status": "pending", "options": options(b, args.smoke, args.seed),
+                                          **({"response_format": "codex-schema" if args.agent == "codex" else "prompt-json"}
+                                             if b.mode == "source" else {})} for b in blocks]}
 
     def save():
         draft = output / ".result.tmp"
@@ -265,11 +292,22 @@ def main(argv=None):
                 completed = subprocess.run(invocation(block, args, command, image, target, run_id),
                                            check=False, stdout=logs, stderr=subprocess.STDOUT,
                                            env={**os.environ, "SPATIAL_SUITE_DIAGNOSTICS":
-                                                str(output / f"{block.name}.diagnostics.jsonl")})
+                                                str(output / f"{block.name}.diagnostics.jsonl"),
+                                                "SPATIAL_SUITE_ATTEMPTS":
+                                                str(output / "attempts" / block.name)})
             row.update(summary(target, completed.returncode, args.agent), returncode=completed.returncode)
+            attempt_dir = output / "attempts" / block.name
+            if block.mode == "source":
+                row["response_format"] = "codex-schema" if args.agent == "codex" else "prompt-json"
+            if attempt_dir.is_dir():
+                row["attempts"] = str(attempt_dir.relative_to(output))
             save()
-        report["status"] = ("technical_error" if any(r["status"] == "technical_error" for r in report["blocks"])
-                            else "complete")
+        if any(r["status"] == "technical_error" for r in report["blocks"]):
+            report["status"] = "technical_error"
+        elif any(r["status"] == "agent_error" and r.get("score") is None for r in report["blocks"]):
+            report["status"] = "agent_error"
+        else:
+            report["status"] = "complete"
     except (KeyboardInterrupt, OSError):
         report["status"] = "interrupted"
         raise
@@ -282,4 +320,4 @@ def main(argv=None):
             report.update(status="technical_error", cleanup_error=True)
         save()
     print(output / "result.json")
-    return 2 if report["status"] == "technical_error" else 0
+    return {"technical_error": 2, "agent_error": 1, "complete": 0}[report["status"]]

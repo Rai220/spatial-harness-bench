@@ -7,8 +7,16 @@ import secrets
 import socket
 import subprocess
 import sys
+from collections import Counter
 from selectors import EVENT_READ, DefaultSelector
 from time import monotonic, sleep
+
+if __package__:
+    from . import svg_protocol
+    from .gateway import gateway_failure
+else:
+    import svg_protocol
+    from gateway import gateway_failure
 
 
 class TransportError(Exception):
@@ -25,6 +33,34 @@ class ToolViolation(TransportError):
 
 DIAGNOSTIC = re.compile(rb"^spatial-native: ([a-z][a-z0-9_]{0,47})(?: http_status=([1-5][0-9]{2}))?$", re.MULTILINE)
 
+PARTIAL_PREFIX = b"spatial-native-partial: "
+PARTIAL_LIMIT = 16 * 1024
+OUTPUT_LIMIT_NO_ANSWER = "output_limit_no_answer"
+OPENCODE_EXPORT_CONFIRMED_LIMIT = "opencode_export_confirmed_limit"
+
+
+def partial_text(agent, data):
+    result = ""
+    for record in events(data):
+        if agent == "codex":
+            item = record.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                result = item["text"]
+        elif record.get("type") == "text":
+            part = record.get("part")
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                result += part["text"]
+        if len(result) >= PARTIAL_LIMIT:
+            break
+    return result
+
+
+def report_partial(text):
+    if text:
+        clipped = text.encode("utf-8", errors="replace")[:PARTIAL_LIMIT].decode("utf-8", errors="ignore")
+        sys.stderr.buffer.write(PARTIAL_PREFIX + (json.dumps(clipped, ensure_ascii=False) + "\n").encode())
+        sys.stderr.buffer.flush()
+
 
 def diagnostics(stderr):
     for code, status in DIAGNOSTIC.findall(stderr):
@@ -37,6 +73,12 @@ def diagnostics(stderr):
 def report_failure(code, http_status=None):
     detail = "" if http_status is None else f" http_status={http_status}"
     print(f"spatial-native: {code}{detail}", file=sys.stderr, flush=True)
+
+
+def report_terminal_limit(stop_reason, text):
+    if stop_reason == "length" and not text.strip():
+        # Valid completion signal but no answer. The task still owns grading.
+        report_failure(OUTPUT_LIMIT_NO_ANSWER)
 
 
 def codex_config(model, *, tool_free=False):
@@ -75,23 +117,94 @@ def events(data):
             yield value
 
 
+OPENCODE_EVENTS = ("step_start", "step_finish", "text", "reasoning", "tool_use", "error", "session.error")
+OPENCODE_ERRORS = ("APIError", "UnknownError", "ProviderAuthError", "MessageAbortedError",
+                   "MessageOutputLengthError", "ContextOverflowError")
+OPENCODE_HTTP_ERROR = re.compile(rb"(?:HTTP(?:[ /][0-9.]+)?|status(?: code)?|API Error)\s*[:=]?\s+([45][0-9]{2})\b",
+                                 re.IGNORECASE)
+
+
+def opencode_finish(value):
+    if value in ("stop", "length", "tool-calls", "tool_calls", "content-filter", "error", "unknown", "other"):
+        return value
+    return "other" if isinstance(value, str) and value else None
+
+
+def opencode_trace(result, requested_id):
+    records = list(events(result.stdout))
+    ids = {event["sessionID"] for event in records if isinstance(event.get("sessionID"), str) and event["sessionID"]}
+    trace = {
+        "exit_code": result.returncode, "stdout_bytes": len(result.stdout), "stderr_bytes": len(result.stderr),
+        "unparsed_lines": max(0, len(result.stdout.splitlines()) - len(records)),
+        "events": Counter(kind if kind in OPENCODE_EVENTS else "other" for kind in (e.get("type") for e in records)),
+        "session_count": len(ids), "session_matches": ids == {requested_id} if requested_id else None,
+        "has_text": False,
+    }
+    for event in records:
+        part = event.get("part")
+        if isinstance(part, dict):
+            if event.get("type") == "text" and isinstance(part.get("text"), str) and part["text"].strip():
+                trace["has_text"] = True
+            if event.get("type") == "step_finish":
+                trace["finish"] = opencode_finish(part.get("reason"))
+        error = event.get("error")
+        if event.get("type") in ("error", "session.error") and isinstance(error, dict):
+            name = error.get("name")
+            trace["error_kind"] = name if name in OPENCODE_ERRORS else "other"
+            data = error.get("data")
+            status = data.get("statusCode") if isinstance(data, dict) else error.get("statusCode")
+            if type(status) is int and 400 <= status < 600:
+                trace["http_status"] = status
+    if "http_status" not in trace and (status := OPENCODE_HTTP_ERROR.search(result.stderr)):
+        trace["http_status"] = int(status[1])
+    return trace
+
+
+def report_opencode_trace(result, requested_id):
+    trace = opencode_trace(result, requested_id)
+    print("spatial-opencode-trace: " + json.dumps(trace, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
 def event_failure(records):
-    return any(
-        e.get("type") in {"error", "session.error", "turn.failed"} or
-        (e.get("type") == "message_end" and e.get("message", {}).get("stopReason") in {"error", "aborted"})
-        for e in records
-    )
+    pi_failed = False
+    for event in records:
+        if event.get("type") in {"error", "session.error", "turn.failed"}:
+            return True
+        message = event.get("message")
+        if (event.get("type") == "message_end" and isinstance(message, dict)
+                and message.get("role") in {None, "assistant"}):
+            stop = message.get("stopReason")
+            if stop in {"error", "aborted", "stop", "length"}:
+                # Pi can log a failed request before recovering in the same CLI invocation.
+                pi_failed = stop in {"error", "aborted"}
+    return pi_failed
+
+
+def final_opencode_step(records):
+    boundary = next((e for e in reversed(records) if e.get("type") in ("step_start", "step_finish")), {})
+    part = boundary.get("part")
+    return part if boundary.get("type") == "step_finish" and isinstance(part, dict) else None
+
+
+def opencode_typed_output_limit(records, terminal):
+    # Newer OpenCode releases may exit 1 with a native output-limit event after length stops.
+    # Do not map this to EX_TEMPFAIL: that would start a new model session for the same budget.
+    errors = [e.get("error") for e in records if e.get("type") in ("error", "session.error", "turn.failed")]
+    return (terminal is not None and terminal.get("reason") == "length" and bool(errors)
+            and all(isinstance(e, dict) and e.get("type") == "output-limit" for e in errors))
 
 
 def parse_turn(agent, result, requested_id):
     records = list(events(result.stdout))
-    if event_failure(records):
+    terminal = final_opencode_step(records) if agent == "opencode" else None
+    exhausted = agent == "opencode" and result.returncode in (0, 1) and opencode_typed_output_limit(records, terminal)
+    if event_failure(records) and not exhausted:
         if any(isinstance(err := e.get("error"), dict) and (
                 str(err.get("type", "")).startswith("provider.") or err.get("message"))
                for e in records if e.get("type") in {"error", "session.error", "turn.failed"}):
             raise ProviderError
         raise TransportError
-    if result.returncode:
+    if result.returncode and not exhausted:
         raise TransportError
     if agent == "codex":
         ids = {e["thread_id"] for e in records if e.get("type") == "thread.started" and e.get("thread_id")}
@@ -114,9 +227,11 @@ def parse_turn(agent, result, requested_id):
                 group = messages.setdefault(part.get("messageID"), {})
                 group[part.get("id", part.get("partID", len(group)))] = part.get("text", "")
         text = "".join(list(messages.values())[-1].values()) if messages else ""
-        # OpenCode 2.0.20 can exit normally after the final text event
-        # without emitting step_finish, even for a complete streamed reply.
-        complete = bool(messages) or any(e.get("type") == "step_finish" for e in records)
+        # A final text event can substitute for step_finish in OpenCode 2.0.20.
+        # An empty reply needs an actual finish of the last step, not an earlier one.
+        complete = bool(text.strip()) or terminal is not None
+        if exhausted and any(value.strip() for group in messages.values() for value in group.values()):
+            raise TransportError("opencode_output_limit_partial_answer")
     if len(ids) != 1 or (requested_id and ids != {requested_id}) or not complete:
         raise TransportError
     return next(iter(ids)), text
@@ -150,13 +265,38 @@ def turn_prompt(request):
     return f"{instructions}\nObservation: " + json.dumps(request["observation"], ensure_ascii=False)
 
 
+def exported_opencode_limit(data, session_id, turns_sent):
+    """Verify that the current turn, not an earlier one, ended at the output limit."""
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(document, dict):
+        return False
+    info, messages = document.get("info"), document.get("messages")
+    if (not isinstance(info, dict) or info.get("id") != session_id or info.get("outcome") != "succeeded"
+            or not isinstance(messages, list) or any(not isinstance(m, dict) for m in messages)):
+        return False
+    turns = [m for m in messages if m.get("type") in ("user", "assistant")]
+    if turns_sent < 1 or [m["type"] for m in turns] != ["user", "assistant"] * turns_sent:
+        return False
+    terminal = turns[-1]
+    time, parts = terminal.get("time"), terminal.get("content")
+    return (terminal.get("finish") == "length" and terminal.get("rawFinish") in (None, "length")
+            and isinstance(time, dict) and type(time.get("completed")) is int
+            and isinstance(parts, list)
+            and all(isinstance(part, dict) and part.get("type") == "reasoning" for part in parts))
+
+
 class Native:
     def __init__(self, agent, model, command, timeout):
         self.agent, self.model, self.command, self.timeout = agent, model, command, timeout
         self.session = None
+        self.turns_sent = 0
         self.server = None
         self.address = None
         self.env = None
+        self.partial = ""
 
     def start_server(self):
         # The listener is private to this worker container. It is never published.
@@ -189,7 +329,18 @@ class Native:
                 self.server.kill()
                 self.server.wait()
 
+    def recover_opencode_limit(self, session_id, *, ephemeral):
+        # The native CLI reads the private session, without making a new model request.
+        endpoint = ["--standalone"] if ephemeral else ["--server", self.address]
+        try:
+            saved = subprocess.run([*self.command, "session", "export", *endpoint, "--sanitize", session_id],
+                                   stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=5, env=self.env)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return saved.returncode == 0 and exported_opencode_limit(saved.stdout, session_id, self.turns_sent)
+
     def turn(self, prompt, *, ephemeral=False):
+        active_session = self.session
         if self.agent == "codex":
             flags = ["--json", "--skip-git-repo-check", "--ignore-rules", *codex_config(self.model, tool_free=True)]
             if self.session:
@@ -203,14 +354,98 @@ class Native:
             flags = ["--standalone"] if ephemeral else ["--server", self.address]
             cmd = [*self.command, "run", *flags, "--format", "json", "--model", self.model,
                    "--agent", "svg-source"]
-            if self.session:
-                cmd += ["--session", self.session]
-            elif not ephemeral:
-                cmd += ["--title", "Spatial Benchmark Episode"]
-        result = subprocess.run(cmd, input=prompt.encode(), check=False, capture_output=True,
-                                timeout=self.timeout, env=self.env)
-        self.session, text = parse_turn(self.agent, result, self.session)
+            if not active_session:
+                # Bind recovery to the private session, never to "latest".
+                active_session = "ses_" + secrets.token_hex(16)
+                if not ephemeral:
+                    cmd += ["--title", "Spatial Benchmark Episode"]
+            cmd += ["--session", active_session]
+            self.turns_sent += 1
+        self.partial = ""
+        try:
+            result = subprocess.run(cmd, input=prompt.encode(), check=False, capture_output=True,
+                                    timeout=self.timeout, env=self.env)
+        except subprocess.TimeoutExpired as exc:
+            self.partial = partial_text(self.agent, exc.stdout or b"")
+            if self.agent == "opencode":
+                report_opencode_trace(subprocess.CompletedProcess([], None, exc.stdout or b"", exc.stderr or b""),
+                                       self.session)
+            raise
+        try:
+            self.session, text = parse_turn(self.agent, result, self.session)
+        except TransportError as exc:
+            self.partial = partial_text(self.agent, result.stdout)
+            if self.agent == "opencode":
+                report_opencode_trace(result, self.session)
+                if type(exc) is TransportError and result.returncode == 0 and not result.stdout.strip():
+                    if active_session and self.recover_opencode_limit(active_session, ephemeral=ephemeral):
+                        self.session = active_session
+                        report_failure(OPENCODE_EXPORT_CONFIRMED_LIMIT)
+                        report_terminal_limit("length", "")
+                        return ""
+                    raise TransportError("opencode_empty_stdout") from exc
+            raise
+        if self.agent == "opencode" and not text.strip():
+            final_step = final_opencode_step(list(events(result.stdout)))
+            if final_step is not None:
+                report_terminal_limit(final_step.get("reason"), text)
         return text
+
+
+def claude_flags(model, *, tool_free):
+    argv = ["-p", "--bare", "--no-session-persistence", "--strict-mcp-config",
+            "--model", model, "--output-format", "stream-json", "--verbose"]
+    if tool_free:
+        return [*argv, "--tools", "", "--disallowedTools", "mcp__*"]
+    tools = "Read,Write,Edit,Bash"
+    return [*argv, "--tools", tools, "--allowedTools", tools]
+
+
+class Claude:
+    """One-shot Claude Code in prompt-JSON mode; not a gameplay session adapter."""
+
+    def __init__(self, model, command, timeout):
+        self.model, self.command, self.timeout = model, command, timeout
+        self.partial = ""
+
+    def close(self):
+        pass
+
+    def capture_reply(self, records):
+        for event in records:
+            if event.get("type") not in {"assistant", "stream_event"}:
+                continue
+            if event["type"] == "stream_event":
+                inner = event.get("event", {})
+                delta = inner.get("delta", {})
+                if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                    self.partial = (self.partial + delta["text"])[:PARTIAL_LIMIT]
+                continue
+            content = event.get("message", {}).get("content", [])
+            text = "".join(block["text"] for block in content
+                           if block.get("type") == "text" and isinstance(block.get("text"), str))
+            if text:
+                self.partial = text[:PARTIAL_LIMIT]
+            if any(block.get("type") in {"tool_use", "server_tool_use"} for block in content):
+                raise ToolViolation
+
+    def turn(self, prompt, *, ephemeral=False):
+        argv = [*self.command, *claude_flags(self.model, tool_free=True), "--include-partial-messages"]
+        try:
+            result = subprocess.run(argv, input=prompt.encode(), capture_output=True, check=False, timeout=self.timeout)
+        except subprocess.TimeoutExpired as exc:
+            self.capture_reply(events(exc.stdout or b""))
+            raise
+        records = list(events(result.stdout))
+        self.capture_reply(records)
+        if gateway_failure(result.returncode, result.stderr.decode(errors="replace"),
+                           result.stdout.decode(errors="replace")):
+            raise ProviderError
+        replies = [row for row in records if row.get("type") == "result"]
+        if (result.returncode or len(replies) != 1 or replies[0].get("is_error") is not False
+                or not isinstance(replies[0].get("result"), str)):
+            raise TransportError("invalid_claude_result")
+        return replies[0]["result"]
 
 
 def pi_flags(model):
@@ -228,6 +463,7 @@ class Pi:
         self.model, self.command, self.timeout = model, command, timeout
         self.process = None
         self.buffer = bytearray()
+        self.partial = ""
 
     def close(self):
         if self.process is None:
@@ -265,6 +501,7 @@ class Pi:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             )
         packet = json.dumps({"type": "prompt", "message": prompt}, ensure_ascii=False).encode() + b"\n"
+        self.partial = ""
         self.process.stdin.write(packet)
         self.process.stdin.flush()
         deadline = monotonic() + self.timeout
@@ -274,10 +511,18 @@ class Pi:
             while True:
                 event = self.read_event(ready, deadline)
                 kind = event.get("type")
+                if kind == "message_update":
+                    delta = event.get("assistantMessageEvent") or {}
+                    if (isinstance(delta, dict) and delta.get("type") == "text_delta"
+                            and isinstance(delta.get("delta"), str)):
+                        self.partial = (self.partial + delta["delta"])[:PARTIAL_LIMIT]
                 if kind == "response" and not event.get("success"):
                     raise TransportError("rpc_rejected")
                 if kind == "message_end" and event.get("message", {}).get("role") == "assistant":
                     message = event["message"]
+                    self.partial = "".join(block["text"] for block in (message.get("content") or [])
+                                           if isinstance(block, dict) and block.get("type") == "text"
+                                           and isinstance(block.get("text"), str))[:PARTIAL_LIMIT] or self.partial
                     if message.get("stopReason") in {"error", "aborted"}:
                         error = message.get("errorMessage")
                         status = re.search(r"(?:^|\b)([45][0-9]{2}) (?:status code|HTTP\b)", error) if isinstance(error, str) else None
@@ -289,15 +534,35 @@ class Pi:
                 if kind == "agent_end":
                     if message is None:
                         raise TransportError
-                    return "".join(block["text"] for block in message["content"] if block.get("type") == "text")
+                    text = "".join(block["text"] for block in message["content"] if block.get("type") == "text")
+                    report_terminal_limit(message.get("stopReason"), text)
+                    return text
 
 
 def main():
     mode, agent, model, seconds, *command = sys.argv[1:]
-    transport = Pi(model, command, float(seconds)) if agent == "pi" else Native(agent, model, command, float(seconds))
+    transport_cls = {"pi": Pi, "claude-code": Claude}.get(agent)
+    transport = (transport_cls(model, command, float(seconds)) if transport_cls
+                 else Native(agent, model, command, float(seconds)))
     try:
         if mode == "source":
-            print(transport.turn(sys.stdin.read(), ephemeral=True))
+            content = sys.stdin.read()
+            if agent == "codex":
+                request = json.loads(content)
+                try:
+                    reply = svg_protocol.codex_reply(request["prompt"], request["schema"], model,
+                                                     executable=command, timeout=float(seconds),
+                                                     on_failure=lambda text: setattr(transport, "partial", text))
+                except subprocess.TimeoutExpired as exc:
+                    transport.partial = transport.partial or partial_text(agent, exc.stdout or b"")
+                    raise
+                except svg_protocol.CodexGateway as exc:
+                    raise ProviderError from exc
+                except RuntimeError as exc:
+                    raise TransportError("stock_codex_failure") from exc
+                print(reply, end="")
+            else:
+                print(transport.turn(content, ephemeral=True))
         else:
             if agent == "opencode":
                 transport.start_server()
@@ -308,21 +573,26 @@ def main():
                 text = transport.turn(turn_prompt(req))
                 print(json.dumps(response(req, text), ensure_ascii=False), flush=True)
     except ProviderError as exc:
+        report_partial(transport.partial)
         status = exc.args[0] if len(exc.args) == 1 and type(exc.args[0]) is int else None
         report_failure("provider_error", status)
         if mode == "session":
             print('{"type":"gateway_error","exhausted":true,"attempts":1}', flush=True)
         return 75
     except subprocess.TimeoutExpired:
+        report_partial(transport.partial)
         report_failure("turn_timeout")
         return 70
     except ToolViolation:
+        report_partial(transport.partial)
         report_failure("unexpected_tool_call")
         return 70
     except TransportError as exc:
+        report_partial(transport.partial)
         report_failure(exc.args[0] if exc.args else "invalid_native_turn")
         return 70
     except (OSError, ValueError):
+        report_partial(transport.partial)
         report_failure("native_io_or_protocol_error")
         return 70
     finally:

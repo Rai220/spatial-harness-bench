@@ -64,6 +64,57 @@ class SuiteTest(unittest.TestCase):
             result.write_text(json.dumps({"task": "02-maze-v2-01", "status": "solved"}))
             self.assertEqual(suite.summary(output, 0)["score"], 1)
 
+    def test_svg_agent_error_does_not_become_technical_on_nonzero_exit(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "svg_recall.hard"
+            output.mkdir()
+            (output / "result.json").write_text(json.dumps({
+                "modes": {"code": {"status": "agent_error", "reason": "invalid_draw_desc", "score": None}},
+            }))
+            row = suite.summary(output, 1, "pi")
+            self.assertEqual(row["status"], "agent_error")
+            self.assertEqual(row["reason"], "invalid_draw_desc")
+            self.assertIsNone(row["score"])
+
+    def test_geometry_summary_retains_gateway_vs_harness_reason(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "engineering_geometry"
+            artifact = output / "0001"
+            artifact.mkdir(parents=True)
+            (output / "result.json").write_text(json.dumps({
+                "score": None, "max_score": 0, "technical_errors": 1, "agent_errors": 0,
+                "items": [{"artifacts": "0001", "returncode": 1,
+                           "status": "technical_error", "code": "harness_execution"}],
+            }))
+            (artifact / "stdout.log").write_text(json.dumps({
+                "type": "result", "is_error": True, "result": "API Error: 402 Add usage credits",
+            }) + "\n")
+            row = suite.summary(output, 2, "claude-code")
+            self.assertEqual(row["status"], "technical_error")
+            self.assertIsNone(row["score"])
+            self.assertEqual(row["reason"], "gateway")
+            (artifact / "stdout.log").write_text("not a provider response\n")
+            self.assertEqual(suite.summary(output, 2, "claude-code")["reason"], "harness_execution")
+
+    def test_output_limit_evidence_does_not_override_grade_or_technical_cause(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "svg_scenes.generated"
+            output.mkdir()
+            report = output / "result.json"
+            report.write_text('{"status":"complete","score":0,"max_score":6}')
+            sidecar = output.parent / f"{output.name}.diagnostics.jsonl"
+            sidecar.write_text('{"code":"output_limit_no_answer"}\n')
+            row = suite.summary(output, 0, "opencode")
+            self.assertEqual((row["status"], row["score"], row["output_limit_no_answer_count"]),
+                             ("complete", 0, 1))
+            report.unlink()
+            row = suite.summary(output, 70, "opencode")
+            self.assertEqual(row["reason"], "missing_or_invalid_runner_report")
+            self.assertIsNone(row["score"])
+            with sidecar.open("a") as f:
+                f.write('{"code":"opencode_empty_stdout"}\n')
+            self.assertEqual(suite.summary(output, 70)["reason"], "opencode_empty_stdout")
+
     def test_timeout_and_http_status_survive_missing_legacy_report(self):
         with TemporaryDirectory() as tmp:
             output = Path(tmp) / "svg_scenes.generated"
@@ -122,6 +173,167 @@ class NativeTest(unittest.TestCase):
         with self.assertRaises(native.ToolViolation):
             native.parse_turn("opencode", completed([*transcript, event("tool_use", sessionID="one")]), "one")
 
+    def test_opencode_trace_records_only_structural_information(self):
+        trace = native.opencode_trace(completed([
+            event("step_start", sessionID="private-session"),
+            event("reasoning", sessionID="private-session", part={"text": "private-reasoning"}),
+            event("step_finish", sessionID="private-session", part={"reason": "length"}),
+            event("error", error={"name": "APIError", "data": {"statusCode": 502, "message": "private-error"}}),
+            event("private-event", part={"reason": "private-value"}),
+        ]), "private-session")
+        self.assertEqual(trace["exit_code"], 0)
+        self.assertEqual(trace["events"], {"step_start": 1, "reasoning": 1, "step_finish": 1, "error": 1, "other": 1})
+        self.assertEqual(trace["session_count"], 1)
+        self.assertTrue(trace["session_matches"])
+        self.assertEqual(trace["finish"], "length")
+        self.assertEqual(trace["http_status"], 502)
+        self.assertNotIn("private", json.dumps(trace))
+
+    def test_opencode_records_only_explicit_output_limit_with_no_final_text(self):
+        for finish, text, expected in [("length", None, True), ("length", "answer", False),
+                                       ("stop", None, False)]:
+            with self.subTest(finish=finish, text=text):
+                events = [event("step_finish", sessionID="test", part={"reason": finish})]
+                if text is not None:
+                    events.insert(0, event("text", sessionID="test", part={"text": text}))
+                transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+                stderr = io.StringIO()
+                with (patch.object(native.subprocess, "run", return_value=completed(events)),
+                      patch("sys.stderr", stderr)):
+                    self.assertEqual(transport.turn("task", ephemeral=True), text or "")
+                self.assertEqual("output_limit_no_answer" in stderr.getvalue(), expected)
+
+    def test_opencode_does_not_reinterpret_a_prior_step_limit_as_final(self):
+        transcript = [event("step_finish", sessionID="test", part={"reason": "length"}),
+                      event("step_start", sessionID="test")]
+        transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+        stderr = io.StringIO()
+        with (patch.object(native.subprocess, "run", return_value=completed(transcript)),
+              patch("sys.stderr", stderr), self.assertRaises(native.TransportError)):
+            transport.turn("task", ephemeral=True)
+        self.assertNotIn("output_limit_no_answer", stderr.getvalue())
+
+    def test_opencode_241_typed_exhaustion_does_not_request_provider_retry(self):
+        length = event("step_finish", sessionID="test", part={"reason": "length"})
+        limit = event("error", sessionID="test", error={"type": "output-limit", "message": "truncated"})
+        for transcript, exception in (
+            ([length, length, limit], None),
+            ([limit], native.ProviderError),
+            ([length, limit, event("error", sessionID="test", error={"type": "provider.timeout",
+                                                                   "message": "timeout"})], native.ProviderError),
+            ([length, {**limit, "sessionID": "other"}], native.TransportError),
+        ):
+            with self.subTest(transcript=transcript):
+                transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+                stderr = io.StringIO()
+                with (patch.object(native.subprocess, "run", return_value=completed(transcript, 1)),
+                      patch("sys.stderr", stderr)):
+                    if exception:
+                        with self.assertRaises(exception):
+                            transport.turn("task", ephemeral=True)
+                        self.assertNotIn("output_limit_no_answer", stderr.getvalue())
+                    else:
+                        self.assertEqual(transport.turn("task", ephemeral=True), "")
+                        self.assertIn("output_limit_no_answer", stderr.getvalue())
+
+    def test_opencode_truncated_partial_text_is_retained_without_retry(self):
+        partial = event("text", sessionID="test", part={"text": "partial"})
+        end = event("step_finish", sessionID="test", part={"reason": "length"})
+        failure = event("error", sessionID="test", error={"type": "output-limit", "message": "truncated"})
+        with self.assertRaisesRegex(native.TransportError, "^opencode_output_limit_partial_answer$"):
+            native.parse_turn("opencode", completed([partial, end, failure], 1), None)
+
+    def test_opencode_silent_recovery_uses_only_the_same_finished_native_session(self):
+        session = "ses_" + "1" * 32
+        for case, expected in [("limit", True), ("wrong_id", False), ("text", False),
+                               ("ordinary_stop", False), ("unfinished", False), ("multiple_turns", False),
+                               ("unavailable", False)]:
+            with self.subTest(case=case):
+                terminal = {"type": "assistant", "finish": "length", "rawFinish": "length",
+                            "time": {"completed": 2},
+                            "content": [{"type": "reasoning", "text": "never copy this"}]}
+                exported = {"info": {"id": session, "outcome": "succeeded"},
+                            "messages": [{"type": "user"}, terminal, {"type": "idle"}]}
+                if case == "wrong_id":
+                    exported["info"]["id"] = "different_session"
+                if case == "text":
+                    terminal["content"].append({"type": "text", "text": "do not guess"})
+                if case == "ordinary_stop":
+                    terminal.update(finish="stop", rawFinish="stop")
+                if case == "unfinished":
+                    terminal["time"].clear()
+                if case == "multiple_turns":
+                    exported["messages"].append({"type": "user"})
+                silent = subprocess.CompletedProcess([], 0, b"", b"")
+                saved = subprocess.CompletedProcess([], case == "unavailable", json.dumps(exported).encode(), b"")
+                transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+                capture = io.StringIO()
+                with (patch.object(native.secrets, "token_hex", return_value="1"*32),
+                      patch.object(native.subprocess, "run", side_effect=[silent, saved]) as run,
+                      patch("sys.stderr", capture)):
+                    if expected:
+                        self.assertEqual(transport.turn("task", ephemeral=True), "")
+                        self.assertIn("output_limit_no_answer", capture.getvalue())
+                        self.assertIn("opencode_export_confirmed_limit", capture.getvalue())
+                        self.assertEqual(transport.session, session)
+                    else:
+                        with self.assertRaisesRegex(native.TransportError, "^opencode_empty_stdout$"):
+                            transport.turn("task", ephemeral=True)
+                        self.assertNotIn("output_limit_no_answer", capture.getvalue())
+                one, two = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(one[-2:], ["--session", session])
+                self.assertEqual(two, ["opencode", "session", "export", "--standalone", "--sanitize", session])
+                self.assertNotIn("never copy this", capture.getvalue())
+
+    def test_opencode_recovers_an_attached_turn_but_not_a_stale_length_stop(self):
+        session = "ses_" + "2" * 32
+        terminal = {"type": "assistant", "finish": "length", "rawFinish": "length",
+                    "time": {"completed": 7}, "content": [{"type": "reasoning", "text": "private"}]}
+        user = {"type": "user"}
+        first = completed([event("text", sessionID=session, part={"text": "вправо"})])
+        silent = completed([])
+        for messages, expected in (([user, terminal, user, terminal], True),
+                                   ([user, terminal], False),
+                                   ([user, terminal, user], False),
+                                   ([user, terminal, user, terminal, terminal], False)):
+            with self.subTest(messages=messages):
+                exported = {"info": {"id": session, "outcome": "succeeded"}, "messages": messages}
+                saved = subprocess.CompletedProcess([], 0, json.dumps(exported).encode(), b"")
+                transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+                transport.address = "http://127.0.0.1:7890"
+                transport.env = {"OPENCODE_PASSWORD": "local-testing-only"}
+                stderr = io.StringIO()
+                with (patch.object(native.secrets, "token_hex", return_value="2"*32),
+                      patch.object(native.subprocess, "run", side_effect=[first, silent, saved]) as run,
+                      patch("sys.stderr", stderr)):
+                    self.assertEqual(transport.turn("room one"), "вправо")
+                    if expected:
+                        self.assertEqual(transport.turn("room two"), "")
+                        self.assertIn("opencode_export_confirmed_limit", stderr.getvalue())
+                    else:
+                        with self.assertRaisesRegex(native.TransportError, "^opencode_empty_stdout$"):
+                            transport.turn("room two")
+                        self.assertNotIn("output_limit_no_answer", stderr.getvalue())
+                one, two, export = [c.args[0] for c in run.call_args_list]
+                self.assertEqual(one[one.index("--session")+1], session)
+                self.assertEqual(two[two.index("--session")+1], session)
+                self.assertEqual(export, ["opencode", "session", "export", "--server",
+                                          transport.address, "--sanitize", session])
+                self.assertIs(run.call_args_list[-1].kwargs["env"], transport.env)
+                self.assertNotIn("private", stderr.getvalue())
+
+    def test_opencode_silent_exit_is_reported_without_raw_stderr(self):
+        transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+        outcome = subprocess.CompletedProcess([], 0, b"", b"private-stderr")
+        stderr = io.StringIO()
+        with (patch.object(native.subprocess, "run", return_value=outcome),
+              patch("sys.stderr", stderr),
+              self.assertRaisesRegex(native.TransportError, "^opencode_empty_stdout$")):
+            transport.turn("private-prompt", ephemeral=True)
+        trace = json.loads(stderr.getvalue().split(": ", 1)[1])
+        self.assertEqual((trace["exit_code"], trace["stdout_bytes"], trace["events"]), (0, 0, {}))
+        self.assertNotIn("private", stderr.getvalue())
+
     def test_opencode_preserves_server_credentials_and_session_between_turns(self):
         transport = native.Native("opencode", "provider/test", ["opencode"], 10)
         answer = completed([event("text", sessionID="episode", part={"text": "rest"})])
@@ -152,6 +364,14 @@ class NativeTest(unittest.TestCase):
         records = [event("message_end", message={"role": "assistant", "stopReason": "error"})]
         self.assertTrue(native.event_failure(records))
         self.assertFalse(native.event_failure([event("message_end", message={"stopReason": "stop"})]))
+
+    def test_pi_internal_retry_does_not_discard_successful_submission(self):
+        recovered = [event("message_end", message={"role": "assistant", "stopReason": "error"}),
+                     event("message_end", message={"role": "assistant", "stopReason": "toolUse"}),
+                     event("message_end", message={"role": "toolResult"}),
+                     event("message_end", message={"role": "assistant", "stopReason": "stop"})]
+        self.assertFalse(native.event_failure(iter(recovered)))
+        self.assertTrue(native.event_failure(iter([*recovered, recovered[0]])))
 
     def test_provider_error_and_bad_model_action_are_distinct(self):
         with self.assertRaises(native.ProviderError):

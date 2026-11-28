@@ -117,7 +117,7 @@ def events(data):
             yield value
 
 
-OPENCODE_EVENTS = ("step_start", "step_finish", "text", "reasoning", "tool_use", "error", "session.error")
+OPENCODE_EVENTS = ("step_start", "step_finish", "retry", "text", "reasoning", "tool_use", "error", "session.error")
 OPENCODE_ERRORS = ("APIError", "UnknownError", "ProviderAuthError", "MessageAbortedError",
                    "MessageOutputLengthError", "ContextOverflowError")
 OPENCODE_HTTP_ERROR = re.compile(rb"(?:HTTP(?:[ /][0-9.]+)?|status(?: code)?|API Error)\s*[:=]?\s+([45][0-9]{2})\b",
@@ -180,10 +180,36 @@ def event_failure(records):
     return pi_failed
 
 
-def final_opencode_step(records):
-    boundary = next((e for e in reversed(records) if e.get("type") in ("step_start", "step_finish")), {})
-    part = boundary.get("part")
-    return part if boundary.get("type") == "step_finish" and isinstance(part, dict) else None
+def opencode_timeline(records):
+    timeline = [e for e in records if e.get("type") in ("step_start", "step_finish", "retry", "text")]
+    # Reconciliation can append a whole older step. Stock CLI timestamps are
+    # integer milliseconds; preserve wire order for ties or legacy records.
+    if all(type(e.get("timestamp")) is int and e["timestamp"] >= 0 for e in timeline):
+        timeline.sort(key=lambda e: e["timestamp"])
+    return timeline
+
+
+def opencode_message_id(part):
+    message_id = part.get("messageID") if isinstance(part, dict) else None
+    return message_id if isinstance(message_id, str) and message_id else None
+
+
+def final_opencode_step(timeline):
+    start, message_id, terminal = 0, None, None
+    seen_messages, previous_messages = set(), set()
+    for index, event in enumerate(timeline):
+        kind = event["type"]
+        part = event.get("part")
+        step_message = opencode_message_id(event if kind == "retry" else part)
+        if kind in ("step_start", "retry"):
+            start, message_id, terminal = index + 1, step_message, None
+            previous_messages = seen_messages.copy() if not message_id else set()
+        elif (kind == "step_finish" and isinstance(part, dict)
+              and step_message not in previous_messages and (message_id is None or step_message in (None, message_id))):
+            terminal = part
+        if step_message:
+            seen_messages.add(step_message)
+    return start, message_id or opencode_message_id(terminal), previous_messages, terminal
 
 
 def opencode_typed_output_limit(records, terminal):
@@ -196,7 +222,8 @@ def opencode_typed_output_limit(records, terminal):
 
 def parse_turn(agent, result, requested_id):
     records = list(events(result.stdout))
-    terminal = final_opencode_step(records) if agent == "opencode" else None
+    timeline = opencode_timeline(records) if agent == "opencode" else []
+    start, message_id, previous_messages, terminal = final_opencode_step(timeline)
     exhausted = agent == "opencode" and result.returncode in (0, 1) and opencode_typed_output_limit(records, terminal)
     if event_failure(records) and not exhausted:
         if any(isinstance(err := e.get("error"), dict) and (
@@ -221,16 +248,25 @@ def parse_turn(agent, result, requested_id):
         if any(e.get("type") == "tool_use" for e in records):
             raise ToolViolation
         messages = {}
-        for e in records:
+        has_text = False
+        for index, e in enumerate(timeline):
             if e.get("type") == "text":
-                part = e.get("part", {})
-                group = messages.setdefault(part.get("messageID"), {})
-                group[part.get("id", part.get("partID", len(group)))] = part.get("text", "")
+                part = e.get("part")
+                if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                    continue
+                has_text |= bool(part["text"].strip())
+                # Text from a superseded step may also arrive after the final
+                # step as part of the CLI reconciling saved messages.
+                text_message = opencode_message_id(part)
+                if index < start or text_message in previous_messages or (message_id and text_message != message_id):
+                    continue
+                group = messages.setdefault(text_message, {})
+                group[part.get("id", part.get("partID", len(group)))] = part["text"]
         text = "".join(list(messages.values())[-1].values()) if messages else ""
-        # A final text event can substitute for step_finish in OpenCode 2.0.20.
-        # An empty reply needs an actual finish of the last step, not an earlier one.
-        complete = bool(text.strip()) or terminal is not None
-        if exhausted and any(value.strip() for group in messages.values() for value in group.values()):
+        # OpenCode 2.0.20 may emit only text. An empty reply requires a finish
+        # of the current step and must not hide earlier visible partial output.
+        complete = bool(text.strip()) or (terminal is not None and not has_text)
+        if exhausted and has_text:
             raise TransportError("opencode_output_limit_partial_answer")
     if len(ids) != 1 or (requested_id and ids != {requested_id}) or not complete:
         raise TransportError
@@ -369,14 +405,14 @@ class Native:
             self.partial = partial_text(self.agent, exc.stdout or b"")
             if self.agent == "opencode":
                 report_opencode_trace(subprocess.CompletedProcess([], None, exc.stdout or b"", exc.stderr or b""),
-                                       self.session)
+                                       active_session)
             raise
         try:
-            self.session, text = parse_turn(self.agent, result, self.session)
+            self.session, text = parse_turn(self.agent, result, active_session)
         except TransportError as exc:
             self.partial = partial_text(self.agent, result.stdout)
             if self.agent == "opencode":
-                report_opencode_trace(result, self.session)
+                report_opencode_trace(result, active_session)
                 if type(exc) is TransportError and result.returncode == 0 and not result.stdout.strip():
                     if active_session and self.recover_opencode_limit(active_session, ephemeral=ephemeral):
                         self.session = active_session
@@ -386,7 +422,7 @@ class Native:
                     raise TransportError("opencode_empty_stdout") from exc
             raise
         if self.agent == "opencode" and not text.strip():
-            final_step = final_opencode_step(list(events(result.stdout)))
+            _, _, _, final_step = final_opencode_step(opencode_timeline(events(result.stdout)))
             if final_step is not None:
                 report_terminal_limit(final_step.get("reason"), text)
         return text

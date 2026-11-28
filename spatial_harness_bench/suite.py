@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -121,8 +122,9 @@ def invocation(block, args, command, image, output, run_id):
               "--output", str(output), *options(block, args.smoke, args.seed)]
     if block.mode == "geometry":
         from .suite_adapter import file_command
+        native_profile = ["--native-agent", args.agent] if args.agent else []
         return [*runner, "--image", image, "--network", args.network, "--timeout", str(args.timeout),
-                "--", *file_command(args.agent, args.model, command)]
+                *native_profile, "--", *file_command(args.agent, args.model, command)]
     if block.mode == "session":
         if block.family == "adnd_memory":
             runner += ["--io-timeout", str(args.timeout + 20)]
@@ -138,11 +140,23 @@ def invocation(block, args, command, image, output, run_id):
         if args.model:
             launcher.extend(("--model", args.model))
         module = {"maze": "maze.pi", "adnd_expedition": "adnd_expedition.pi"}[block.family]
-        launcher = [sys.executable, "-m", f"spatial_harness_bench.{module}", "--", *launcher]
+        deadline = ["--timeout", str(args.timeout)] if block.family == "maze" else []
+        launcher = [sys.executable, "-m", f"spatial_harness_bench.{module}", *deadline, "--", *launcher]
     return [*runner, "--", *launcher]
 
 
-def summary(output, returncode, agent=None):
+def valid_score(value):
+    return (type(value) is int or type(value) is float and isfinite(value)) and value >= 0
+
+
+def finished_maze_level(row):
+    status, attempts, limit = row.get("status"), row.get("attempts"), row.get("limit")
+    return (status in ("solved", "limit") and type(attempts) is int and type(limit) is int
+            and limit > 0 and 0 <= attempts <= limit
+            and (attempts > 0 if status == "solved" else attempts == limit or row.get("reason") == "response_limit"))
+
+
+def summary(output, returncode):
     diagnostics = output.parent / f"{output.name}.diagnostics.jsonl"
     records = []
     try:
@@ -172,51 +186,100 @@ def summary(output, returncode, agent=None):
     if not path.is_file():
         # Maze emits suite.json for a ten-level run.
         path = output / "suite.json"
+    relative = str(path.relative_to(output.parent))
+    invalid = {"status": "technical_error", "score": None, "reason": "invalid_runner_report",
+               "artifact": relative, **extra, **answer_diagnostic}
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError:
         return {"status": "technical_error", "score": None,
                 "reason": failure["code"] if failure else "missing_or_invalid_runner_report",
                 **extra, **answer_diagnostic}
-    invalid = {"status": "technical_error", "score": None, "reason": "invalid_runner_report",
-               **extra, **answer_diagnostic}
+    except (ValueError, RecursionError):
+        return invalid
     if not isinstance(report, dict):
         return invalid
-    modes, items, task = report.get("modes", {}), report.get("items", []), report.get("task", "")
-    if (not isinstance(modes, dict) or not isinstance(items, list)
-            or any(not isinstance(item, dict) for item in items) or not isinstance(task, str)):
+    items, task = report.get("items", []), report.get("task", "")
+    if (not isinstance(items, list) or any(not isinstance(item, dict) for item in items)
+            or not isinstance(task, str)):
         return invalid
-    score = modes.get("code", report)
-    if not isinstance(score, dict) or not isinstance(score.get("status", ""), str):
+    score = report
+    if "modes" in report:
+        modes = report["modes"]
+        if not isinstance(modes, dict) or not isinstance(modes.get("code"), dict):
+            return invalid
+        score = modes["code"]
+    status = score.get("status", "")
+    if not isinstance(status, str):
         return invalid
-    technical = score.get("status") in {"error", "technical_error"} or bool(report.get("technical_errors"))
-    agent_error = score.get("status") == "agent_error" or bool(report.get("agent_errors"))
-    technical |= bool(returncode and not agent_error)
-    relative = str(path.relative_to(output.parent))
+
+    errors = {"error", "technical_error", "agent_error"}
+    maze_level = task.startswith("02-maze-") or task == "02-maze"
+    terminals = {"solved", "limit"} if maze_level else {"", "complete"}
+    if task.startswith("adnd-expedition-"):
+        terminals |= {"completed", "death", "turn_limit", "limit"}
+    if status not in terminals | errors or status == "" and "status" in score:
+        return invalid
+
     value = score.get("score")
     maximum = score.get("max_score")
-    if task.startswith("02-maze-") and "suite" not in report:
-        value, maximum = int(report.get("status") == "solved"), 1
     reason = score.get("reason") or next((item["reason"] for item in items if item.get("reason")), None)
-    if "technical_errors" in report and agent in {"codex", "opencode", "pi", "claude-code"}:
-        from . import suite_native
-        from .gateway import gateway_failure
+    if reason is not None and not isinstance(reason, str):
+        return invalid
+    technical = status in {"error", "technical_error"}
+    agent_error = status == "agent_error"
+    if maze_level:
+        solved = int(status == "solved")
+        if not (technical or agent_error) and not finished_maze_level(score):
+            return invalid
+        if (maximum is not None and (not valid_score(maximum) or maximum != 1)
+                or value is not None and (technical or not valid_score(value) or value != solved)):
+            return invalid
+        value, maximum = (None if technical or agent_error else solved), 1
+    elif path.name == "suite.json":
+        from .maze.levels import LEVELS, VERSION
 
-        for row in items:
-            name = row.get("artifacts")
-            if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
-                return invalid
-            log = output / name / "stdout.log"
-            if log.is_file():
-                data = log.read_bytes()
-                if gateway_failure(row.get("returncode"), "", data.decode(errors="replace")):
-                    technical, reason = True, "gateway"
-                    break
-                if suite_native.event_failure(suite_native.events(data)):
-                    technical = True
+        suite_name, levels = report.get("suite"), report.get("levels")
+        if (suite_name != f"02-maze-v{VERSION}" or type(maximum) is not int or maximum != len(LEVELS)
+                or not isinstance(levels, list) or any(not isinstance(level, dict) for level in levels)
+                or status not in {"complete", "error", "technical_error"}):
+            return invalid
+        if status == "complete" and (
+            len(levels) != maximum or any(level.get("task") != f"{suite_name}-{i:02d}" or not finished_maze_level(level)
+                                           for i, level in enumerate(levels, 1))
+            or value != sum(level["status"] == "solved" for level in levels)
+        ):
+            return invalid
+        if technical and not reason and any(level.get("reason") == "turn_timeout" for level in levels):
+            reason = "turn_timeout"
+    if technical and report.get("cleanup_error") is True:
+        extra["cleanup_error"] = True
+
+    if "technical_errors" in report or "agent_errors" in report or task.startswith("engineering-geometry-"):
+        # Geometry's evaluator classifies each attempt before grading. The suite
+        # consumes that report; it must not reinterpret saved, possibly clipped logs.
+        tech_count, agent_count = report.get("technical_errors"), report.get("agent_errors")
+        statuses = [item.get("status") for item in items]
+        if (type(tech_count) is not int or type(agent_count) is not int
+                or any(s not in ("passed", "technical_error", "agent_error") for s in statuses)
+                or tech_count != statuses.count("technical_error") or agent_count != statuses.count("agent_error")
+                or maximum != len(items) - tech_count
+                or value != (statuses.count("passed") if maximum else None)):
+            return invalid
+        technical |= tech_count > 0
+        agent_error |= agent_count > 0
+
+    # Some legacy CLIs omit status on a graded result and max_score on an error.
+    # A successful child must always supply a real score and range.
+    if (maximum is not None and not valid_score(maximum)
+            or value is not None and (maximum is None or not valid_score(value) or value > maximum)
+            or value is None and not (technical or agent_error)):
+        return invalid
+
+    technical |= bool(returncode and not agent_error)
     if technical and reason is None:
-        reason = next((item["code"] for item in items
-                       if item.get("status") == "technical_error" and item.get("code")), None)
+        reason = next((item["code"] for item in items if item.get("status") == "technical_error"
+                       and isinstance(item.get("code"), str)), None)
     return {
         "status": "technical_error" if technical else ("agent_error" if agent_error else "complete"),
         "score": None if technical else value, "max_score": maximum, "artifact": relative,
@@ -311,7 +374,7 @@ def main(argv=None):
                                                 str(output / f"{block.name}.diagnostics.jsonl"),
                                                 "SPATIAL_SUITE_ATTEMPTS":
                                                 str(output / "attempts" / block.name)})
-            row.update(summary(target, completed.returncode, args.agent), returncode=completed.returncode)
+            row.update(summary(target, completed.returncode), returncode=completed.returncode)
             attempt_dir = output / "attempts" / block.name
             if block.mode == "source":
                 row["response_format"] = "codex-schema" if args.agent == "codex" else "prompt-json"

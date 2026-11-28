@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -46,6 +47,8 @@ def _walk_once(maze, seed, limit, command, output, task, explore, loops):
     feedback = ""
     error = None
     response_limit = False
+    turn_timeout = False
+    cleanup_error = False
     gateway_error = None
     agent = None
     with TemporaryDirectory(prefix="maze-notes-") as work, TemporaryFile() as diagnostics:
@@ -71,6 +74,9 @@ def _walk_once(maze, seed, limit, command, output, task, explore, loops):
                                 raise ValueError("Неверное число ответов при исчерпании лимита.")
                             response_limit = True
                             break
+                        if isinstance(decision, dict) and decision.get("type") == "turn_timeout":
+                            turn_timeout = True
+                            break
                         if isinstance(decision, dict) and decision.get("type") == "gateway_error":
                             failure = GatewayError("Inference request rejected or interrupted")
                             if decision.get("exhausted") is True:
@@ -87,11 +93,12 @@ def _walk_once(maze, seed, limit, command, output, task, explore, loops):
                         print(json.dumps({"turn": walk.attempts, "from": before, "to": walk.cell,
                                           "move": action, "observation": room["text"], "result": feedback},
                                          ensure_ascii=False), file=trace, flush=True)
-                    if not response_limit:
+                    if not (response_limit or turn_timeout):
                         print(json.dumps({"type": "end", "status": walk.status}),
                               file=agent.stdin, flush=True)
                     agent.stdin.close()
-                    if agent.wait(timeout=15):
+                    # The Pi bridge allows up to 20 seconds for adapter shutdown.
+                    if agent.wait(timeout=25):
                         raise RuntimeError(f"Адаптер завершился с кодом {agent.returncode}.")
                 finally:
                     if agent.poll() is None:
@@ -99,9 +106,12 @@ def _walk_once(maze, seed, limit, command, output, task, explore, loops):
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as exc:
             error = str(exc)
             diagnostic = tail(diagnostics)
+            cleanup_error = agent is not None and agent.returncode == os.EX_IOERR
             if isinstance(exc, GatewayError):
                 gateway_error = exc
-            elif agent is not None and gateway_failure(agent.returncode, diagnostic):
+            elif not (turn_timeout or cleanup_error) and agent is not None and gateway_failure(
+                agent.returncode, diagnostic,
+            ):
                 gateway_error = GatewayError("Inference request rejected or interrupted")
         if gateway_error is None:
             relay(diagnostics, sys.stderr)
@@ -119,13 +129,19 @@ def _walk_once(maze, seed, limit, command, output, task, explore, loops):
               "efficiency": round(shortest / walk.attempts, 4) if solved and walk.attempts else 0.0,
               # Decisions relative to a remembering depth-first explorer; below 1 beats it.
               "explore_ratio": round(walk.attempts / explore, 4) if solved and explore else None}
-    if error:
+    if turn_timeout:
+        result.update(status="error", reason="turn_timeout", score=None, stalled_turn=walk.attempts + 1)
+    elif cleanup_error:
+        result.update(status="error", reason="cleanup_error", score=None)
+    elif error:
         result["error"] = error
     elif response_limit:
         result.update(status="limit", reason="response_limit", responses=MAX_RESPONSES_PER_MOVE,
                       stalled_turn=walk.attempts + 1)
     if gateway_error:
         result.update(reason="gateway", score=None, error=str(gateway_error))
+    if cleanup_error:
+        result["cleanup_error"] = True
     (output / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     (output / "map.txt").write_text(maze.render(), encoding="utf-8")
     if gateway_error:
@@ -155,6 +171,10 @@ def run_suite(seed: int, limit: int | None, command: list[str], output: Path) ->
         summary["levels"].append(result)
         if result["status"] == "error":
             summary["status"] = "error"
+            if result.get("reason") in {"turn_timeout", "cleanup_error"}:
+                summary["reason"] = result["reason"]
+            if result.get("cleanup_error"):
+                summary["cleanup_error"] = True
         elif number == len(LEVELS):
             summary["status"] = "complete"
             summary["score"] = sum(r["status"] == "solved" for r in summary["levels"])

@@ -61,7 +61,7 @@ class SuiteTest(unittest.TestCase):
             self.assertEqual(suite.summary(output, 0)["score"], 0)
             result.write_text(json.dumps({"status": "error", "score": None, "max_score": 5, "reason": "gateway"}))
             self.assertEqual(suite.summary(output, 1)["reason"], "gateway")
-            result.write_text(json.dumps({"task": "02-maze-v2-01", "status": "solved"}))
+            result.write_text(json.dumps({"task": "02-maze-v2-01", "status": "solved", "attempts": 3, "limit": 10}))
             self.assertEqual(suite.summary(output, 0)["score"], 1)
 
     def test_malformed_nested_runner_report_is_ungraded_instead_of_aborting_the_suite(self):
@@ -72,18 +72,74 @@ class SuiteTest(unittest.TestCase):
             for payload in ({"modes": None}, {"modes": {"code": []}}, {"items": [None]}, {"task": 17}):
                 with self.subTest(payload=payload):
                     report.write_text(json.dumps(payload))
-                    row = suite.summary(output, 0, "opencode")
+                    row = suite.summary(output, 0)
                     self.assertEqual(row["status"], "technical_error")
                     self.assertEqual(row["reason"], "invalid_runner_report")
                     self.assertIsNone(row["score"])
+
+    def test_report_requires_a_terminal_status_and_finite_grade(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "building"
+            output.mkdir()
+            result = output / "result.json"
+            for payload in ({}, {"status": "running", "score": 0, "max_score": 1},
+                            {"status": "complete", "score": None, "max_score": 1},
+                            {"status": "complete", "score": "NaN", "max_score": 1},
+                            {"status": "complete", "score": float("nan"), "max_score": 1},
+                            {"status": "complete", "score": 0, "max_score": float("inf")},
+                            {"score": True, "max_score": 1}, {"score": 2, "max_score": 1},
+                            {"score": 1, "max_score": False},
+                            {"modes": {}, "score": 0, "max_score": 1},
+                            {"task": "02-maze-v2-01", "status": "running"},
+                            {"task": "02-maze-v2-01", "status": "solved", "attempts": 3, "limit": 10,
+                             "score": "NaN", "max_score": False},
+                            {"task": "02-maze-v2-01", "status": "limit"}):
+                with self.subTest(payload=payload):
+                    result.write_text(json.dumps(payload))
+                    self.assertEqual(suite.summary(output, 0)["reason"], "invalid_runner_report")
+
+    def test_maze_suite_requires_a_complete_consistent_set_of_level_reports(self):
+        from spatial_harness_bench.maze.levels import LEVELS, VERSION
+
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "maze"
+            output.mkdir()
+            result = output / "suite.json"
+            name = f"02-maze-v{VERSION}"
+            levels = [{"task": f"{name}-{i + 1:02d}", "status": "solved", "attempts": 4, "limit": 10}
+                      for i in range(len(LEVELS))]
+            n = len(levels)
+            for payload in ({"levels": []}, {"levels": levels[:-1]}, {"levels": levels, "score": 0},
+                            {"levels": levels[:1] * n}):
+                with self.subTest(payload=payload):
+                    report = {"suite": name, "status": "complete", "score": n, "max_score": n, **payload}
+                    result.write_text(json.dumps(report))
+                    self.assertEqual(suite.summary(output, 0)["reason"], "invalid_runner_report")
+            result.write_text(json.dumps({"suite": name, "status": "complete", "score": n,
+                                          "max_score": n, "levels": levels}))
+            self.assertEqual(suite.summary(output, 0)["score"], n)
+
+    def test_maze_suite_propagates_typed_turn_timeout(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "maze"
+            output.mkdir()
+            (output / "suite.json").write_text(json.dumps({
+                "suite": "02-maze-v2", "status": "error", "score": None, "max_score": 10,
+                "cleanup_error": True,
+                "levels": [{"status": "error", "reason": "turn_timeout", "stalled_turn": 2}],
+            }))
+            row = suite.summary(output, 1)
+            self.assertEqual((row["status"], row["reason"], row["score"]),
+                             ("technical_error", "turn_timeout", None))
+            self.assertIs(row["cleanup_error"], True)
 
     def test_suite_finishes_later_blocks_after_a_malformed_report(self):
         def complete_stage(args, **_):
             result_dir = Path(args[args.index("--output") + 1])
             result_dir.mkdir()
-            report = ({"modes": {"code": None}} if result_dir.name == "building"
-                      else {"status": "complete", "score": 1, "max_score": 1})
-            (result_dir / "result.json").write_text(json.dumps(report))
+            payload = ("[" * 5000 + "0" + "]" * 5000 if result_dir.name == "building"
+                       else '{"status":"complete","score":1,"max_score":1}')
+            (result_dir / "result.json").write_text(payload)
             return subprocess.CompletedProcess(args, 0)
 
         with TemporaryDirectory() as tmp:
@@ -109,7 +165,7 @@ class SuiteTest(unittest.TestCase):
                 '{"code":"opencode_empty_stdout"}\n'
                 '{"code":'
             )
-            row = suite.summary(output, 70, "opencode")
+            row = suite.summary(output, 70)
             self.assertEqual(row["reason"], "opencode_empty_stdout")
             self.assertEqual(row["last_provider_http_status"], 200)
 
@@ -120,30 +176,51 @@ class SuiteTest(unittest.TestCase):
             (output / "result.json").write_text(json.dumps({
                 "modes": {"code": {"status": "agent_error", "reason": "invalid_draw_desc", "score": None}},
             }))
-            row = suite.summary(output, 1, "pi")
+            row = suite.summary(output, 1)
             self.assertEqual(row["status"], "agent_error")
             self.assertEqual(row["reason"], "invalid_draw_desc")
             self.assertIsNone(row["score"])
 
-    def test_geometry_summary_retains_gateway_vs_harness_reason(self):
+    def test_geometry_summary_uses_child_classification_not_stdout(self):
         with TemporaryDirectory() as tmp:
             output = Path(tmp) / "engineering_geometry"
             artifact = output / "0001"
             artifact.mkdir(parents=True)
-            (output / "result.json").write_text(json.dumps({
-                "score": None, "max_score": 0, "technical_errors": 1, "agent_errors": 0,
+            result = output / "result.json"
+            (artifact / "stdout.log").write_text(
+                '{"type":"result","is_error":true,"result":"API Error: 402 Add usage credits"}\n'
+            )
+            report = {
+                "task": "engineering-geometry-cable-v1", "score": None, "max_score": 0,
+                "technical_errors": 1, "agent_errors": 0,
                 "items": [{"artifacts": "0001", "returncode": 1,
                            "status": "technical_error", "code": "harness_execution"}],
-            }))
-            (artifact / "stdout.log").write_text(json.dumps({
-                "type": "result", "is_error": True, "result": "API Error: 402 Add usage credits",
-            }) + "\n")
-            row = suite.summary(output, 2, "claude-code")
-            self.assertEqual(row["status"], "technical_error")
-            self.assertIsNone(row["score"])
-            self.assertEqual(row["reason"], "gateway")
-            (artifact / "stdout.log").write_text("not a provider response\n")
-            self.assertEqual(suite.summary(output, 2, "claude-code")["reason"], "harness_execution")
+            }
+            result.write_text(json.dumps(report))
+            row = suite.summary(output, 2)
+            self.assertEqual((row["status"], row["score"], row["reason"], row["max_score"]),
+                             ("technical_error", None, "harness_execution", 0))
+            (artifact / "stdout.log").unlink()
+            report["items"][0]["code"] = "gateway"
+            result.write_text(json.dumps(report))
+            self.assertEqual(suite.summary(output, 2)["reason"], "gateway")
+
+    def test_geometry_and_pi_maze_forward_native_options(self):
+        from argparse import Namespace
+
+        args = Namespace(agent="opencode", model="provider/model", network="none",
+                         smoke=True, seed=0, timeout=0.75)
+        geometry = suite.Block("engineering_geometry", "engineering_geometry", "geometry")
+        command = suite.invocation(geometry, args, ["opencode"], "fixture", Path("/tmp/results"), "run")
+        self.assertEqual(command[command.index("--native-agent") + 1], "opencode")
+        args.agent = args.model = None
+        command = suite.invocation(geometry, args, ["external"], "fixture", Path("/tmp/results"), "run")
+        self.assertNotIn("--native-agent", command)
+        args.agent = "pi"
+        maze = suite.Block("maze", "maze", "session")
+        command = suite.invocation(maze, args, ["pi"], "fixture", Path("/tmp/results"), "run")
+        start = command.index("spatial_harness_bench.maze.pi")
+        self.assertEqual(command[start + 1:start + 4], ["--timeout", "0.75", "--"])
 
     def test_output_limit_evidence_does_not_override_grade_or_technical_cause(self):
         with TemporaryDirectory() as tmp:
@@ -153,11 +230,11 @@ class SuiteTest(unittest.TestCase):
             report.write_text('{"status":"complete","score":0,"max_score":6}')
             sidecar = output.parent / f"{output.name}.diagnostics.jsonl"
             sidecar.write_text('{"code":"output_limit_no_answer"}\n')
-            row = suite.summary(output, 0, "opencode")
+            row = suite.summary(output, 0)
             self.assertEqual((row["status"], row["score"], row["output_limit_no_answer_count"]),
                              ("complete", 0, 1))
             report.unlink()
-            row = suite.summary(output, 70, "opencode")
+            row = suite.summary(output, 70)
             self.assertEqual(row["reason"], "missing_or_invalid_runner_report")
             self.assertIsNone(row["score"])
             with sidecar.open("a") as f:
@@ -171,7 +248,7 @@ class SuiteTest(unittest.TestCase):
             with patch.dict("os.environ", {"SPATIAL_SUITE_DIAGNOSTICS": str(report)}):
                 adapter.save_diagnostics(b"omitted unrelated stderr\nspatial-native: provider_http http_status=200\n"
                                          b"spatial-native: turn_timeout\nprovider details not retained\n")
-            row = suite.summary(output, 1, "pi")
+            row = suite.summary(output, 1)
             self.assertEqual(row["reason"], "turn_timeout")
             self.assertEqual(row["last_provider_http_status"], 200)
             self.assertIsNone(row["score"])
@@ -246,6 +323,7 @@ class NativeTest(unittest.TestCase):
                 if text is not None:
                     events.insert(0, event("text", sessionID="test", part={"text": text}))
                 transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+                transport.session = "test"
                 stderr = io.StringIO()
                 with (patch.object(native.subprocess, "run", return_value=completed(events)),
                       patch("sys.stderr", stderr)):
@@ -256,6 +334,7 @@ class NativeTest(unittest.TestCase):
         transcript = [event("step_finish", sessionID="test", part={"reason": "length"}),
                       event("step_start", sessionID="test")]
         transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+        transport.session = "test"
         stderr = io.StringIO()
         with (patch.object(native.subprocess, "run", return_value=completed(transcript)),
               patch("sys.stderr", stderr), self.assertRaises(native.TransportError)):
@@ -274,6 +353,7 @@ class NativeTest(unittest.TestCase):
         ):
             with self.subTest(transcript=transcript):
                 transport = native.Native("opencode", "provider/test", ["opencode"], 10)
+                transport.session = "test"
                 stderr = io.StringIO()
                 with (patch.object(native.subprocess, "run", return_value=completed(transcript, 1)),
                       patch("sys.stderr", stderr)):
@@ -385,10 +465,12 @@ class NativeTest(unittest.TestCase):
 
     def test_opencode_preserves_server_credentials_and_session_between_turns(self):
         transport = native.Native("opencode", "provider/test", ["opencode"], 10)
-        answer = completed([event("text", sessionID="episode", part={"text": "rest"})])
+        session = "ses_" + "4" * 32
+        answer = completed([event("text", sessionID=session, part={"text": "rest"})])
         with (
             patch.object(native.subprocess, "Popen") as server,
             patch.object(native.socket, "create_connection"),
+            patch.object(native.secrets, "token_hex", return_value="4" * 32),
             patch.object(native.subprocess, "run", return_value=answer) as run,
         ):
             server.return_value.poll.return_value = None
@@ -398,7 +480,7 @@ class NativeTest(unittest.TestCase):
         credentials = server.call_args.kwargs["env"]
         self.assertTrue(credentials["OPENCODE_PASSWORD"])
         self.assertTrue(all(call.kwargs["env"] is credentials for call in run.call_args_list))
-        self.assertEqual(run.call_args.args[0][-2:], ["--session", "episode"])
+        self.assertTrue(all(call.args[0][-2:] == ["--session", session] for call in run.call_args_list))
 
     def test_memory_wraps_bare_model_actions_but_expedition_does_not(self):
         request = {"type": "observation", "observation": {"scenario": "memory"}}

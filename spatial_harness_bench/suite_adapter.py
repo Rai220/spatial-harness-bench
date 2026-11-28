@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +31,18 @@ FILE_OUTPUTS = {
     "adnd_route": ("answer.json",),
 }
 CAP = 64 * 1024 * 1024
+
+
+class MazeStreamCancelled(Exception):
+    """The Maze bridge is done with the Pi process (success or timeout)."""
+
+
+class MazeCleanupError(Exception):
+    """Removing a named Pi Maze container failed."""
+
+
+def _cancel_maze_stream(_signum, _frame):
+    raise MazeStreamCancelled
 
 
 def container_args(network, name, run_id=None):
@@ -171,8 +184,11 @@ def save_diagnostics(stderr):
             log.writelines(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
 
 
-def invoke(image, network, run_id, command, *, stage=None, helper=False, prompt=None, timeout=None, attempt=None):
+def invoke(image, network, run_id, command, *, stage=None, helper=False, prompt=None, timeout=None, attempt=None,
+           cancellable=False):
     name, argv = docker_command(image, network, run_id, command, stage=stage, helper=helper)
+    if cancellable:
+        previous_term = signal.signal(signal.SIGTERM, _cancel_maze_stream)
     try:
         result = bounded_run(argv, prompt, timeout, attempt)
         save_diagnostics(result.stderr)
@@ -184,9 +200,19 @@ def invoke(image, network, run_id, command, *, stage=None, helper=False, prompt=
         return result
     finally:
         # Handling a timeout in docker(1) does not necessarily stop the daemon job.
-        removed = subprocess.run(["docker", "rm", "-fv", name], check=False, capture_output=True, timeout=15)
-        if removed.returncode and b"No such container" not in removed.stderr:
-            raise OSError("cannot clean up agent container")
+        if cancellable:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            removed = subprocess.run(["docker", "rm", "-fv", name], check=False, capture_output=True, timeout=15)
+            if removed.returncode and b"No such container" not in removed.stderr:
+                raise OSError("cannot clean up agent container")
+        except (OSError, subprocess.SubprocessError) as exc:
+            if cancellable:
+                raise MazeCleanupError from exc
+            raise
+        finally:
+            if cancellable:
+                signal.signal(signal.SIGTERM, previous_term)
 
 
 def source_request(folder, prompt):
@@ -244,7 +270,7 @@ def execute(attempt, image, network, seconds, run_id, family, mode, agent, model
                           ["session", agent, model, seconds, *command], helper=True, attempt=attempt).returncode
         if mode == "stream":
             # The stock Pi bridge owns the pipes and enforces its protocol.
-            return invoke(image, network, run_id, command, attempt=attempt).returncode
+            return invoke(image, network, run_id, command, attempt=attempt, cancellable=family == "maze").returncode
         folder = Path.cwd()
         if mode == "source":
             stage, field, count, prompt, schema = source_request(folder, sys.stdin.read())
@@ -298,6 +324,13 @@ def execute(attempt, image, network, seconds, run_id, family, mode, agent, model
                         files.append(filename)
                 attempt.update(files=files)
             return result.returncode
+    except MazeStreamCancelled:
+        # The bridge reports the actual Maze result separately.
+        return 0
+    except MazeCleanupError:
+        print("Cannot clean up Pi Maze container.", file=sys.stderr, flush=True)
+        attempt.update(reason="cleanup_error")
+        return os.EX_IOERR
     except subprocess.TimeoutExpired:
         save_diagnostics(b"spatial-native: sandbox_timeout\n")
         native.report_failure("sandbox_timeout")

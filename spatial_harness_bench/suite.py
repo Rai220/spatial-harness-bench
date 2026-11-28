@@ -146,9 +146,15 @@ def summary(output, returncode, agent=None):
     diagnostics = output.parent / f"{output.name}.diagnostics.jsonl"
     records = []
     try:
-        with diagnostics.open(encoding="utf-8") as stream:
-            records = [json.loads(line) for line in stream]
-    except (OSError, ValueError):
+        with diagnostics.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(record, dict) and isinstance(record.get("code"), str):
+                    records.append(record)
+    except OSError:
         pass
     informational = {"provider_http", "process_guard_verified", OUTPUT_LIMIT_NO_ANSWER, OPENCODE_EXPORT_CONFIRMED_LIMIT}
     failure = next((r for r in reversed(records) if r.get("code") not in informational), None)
@@ -172,25 +178,35 @@ def summary(output, returncode, agent=None):
         return {"status": "technical_error", "score": None,
                 "reason": failure["code"] if failure else "missing_or_invalid_runner_report",
                 **extra, **answer_diagnostic}
+    invalid = {"status": "technical_error", "score": None, "reason": "invalid_runner_report",
+               **extra, **answer_diagnostic}
     if not isinstance(report, dict):
-        return {"status": "technical_error", "score": None, "reason": "invalid_runner_report"}
-    score = report.get("modes", {}).get("code", report)
+        return invalid
+    modes, items, task = report.get("modes", {}), report.get("items", []), report.get("task", "")
+    if (not isinstance(modes, dict) or not isinstance(items, list)
+            or any(not isinstance(item, dict) for item in items) or not isinstance(task, str)):
+        return invalid
+    score = modes.get("code", report)
+    if not isinstance(score, dict) or not isinstance(score.get("status", ""), str):
+        return invalid
     technical = score.get("status") in {"error", "technical_error"} or bool(report.get("technical_errors"))
     agent_error = score.get("status") == "agent_error" or bool(report.get("agent_errors"))
     technical |= bool(returncode and not agent_error)
     relative = str(path.relative_to(output.parent))
     value = score.get("score")
     maximum = score.get("max_score")
-    if report.get("task", "").startswith("02-maze-") and "suite" not in report:
+    if task.startswith("02-maze-") and "suite" not in report:
         value, maximum = int(report.get("status") == "solved"), 1
-    items = report.get("items", [])
     reason = score.get("reason") or next((item["reason"] for item in items if item.get("reason")), None)
     if "technical_errors" in report and agent in {"codex", "opencode", "pi", "claude-code"}:
         from . import suite_native
         from .gateway import gateway_failure
 
         for row in items:
-            log = output / row["artifacts"] / "stdout.log"
+            name = row.get("artifacts")
+            if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+                return invalid
+            log = output / name / "stdout.log"
             if log.is_file():
                 data = log.read_bytes()
                 if gateway_failure(row.get("returncode"), "", data.decode(errors="replace")):

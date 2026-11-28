@@ -64,6 +64,55 @@ class SuiteTest(unittest.TestCase):
             result.write_text(json.dumps({"task": "02-maze-v2-01", "status": "solved"}))
             self.assertEqual(suite.summary(output, 0)["score"], 1)
 
+    def test_malformed_nested_runner_report_is_ungraded_instead_of_aborting_the_suite(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "svg_recall.hard"
+            output.mkdir()
+            report = output / "result.json"
+            for payload in ({"modes": None}, {"modes": {"code": []}}, {"items": [None]}, {"task": 17}):
+                with self.subTest(payload=payload):
+                    report.write_text(json.dumps(payload))
+                    row = suite.summary(output, 0, "opencode")
+                    self.assertEqual(row["status"], "technical_error")
+                    self.assertEqual(row["reason"], "invalid_runner_report")
+                    self.assertIsNone(row["score"])
+
+    def test_suite_finishes_later_blocks_after_a_malformed_report(self):
+        def complete_stage(args, **_):
+            result_dir = Path(args[args.index("--output") + 1])
+            result_dir.mkdir()
+            report = ({"modes": {"code": None}} if result_dir.name == "building"
+                      else {"status": "complete", "score": 1, "max_score": 1})
+            (result_dir / "result.json").write_text(json.dumps(report))
+            return subprocess.CompletedProcess(args, 0)
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "suite"
+            with (patch.object(suite, "preflight", return_value=("image", "fake")),
+                  patch.object(suite, "docker_check", return_value=""),
+                  patch.object(suite.subprocess, "run", side_effect=complete_stage),
+                  patch("sys.stdout", new=io.StringIO())):
+                rc = suite.main(["--select", "building,adnd_route", "--agent", "codex",
+                                 "--model", "fixture", "--image", "image", "--output", str(out)])
+            result = json.loads((out / "result.json").read_text())
+            self.assertEqual(rc, 2)
+            self.assertEqual(result["status"], "technical_error")
+            self.assertEqual([row["status"] for row in result["blocks"]], ["technical_error", "complete"])
+            self.assertEqual(result["blocks"][0]["reason"], "invalid_runner_report")
+
+    def test_bad_diagnostic_line_does_not_erase_other_failure_evidence(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "maze"
+            (output.parent / f"{output.name}.diagnostics.jsonl").write_text(
+                '{"code":"provider_http","http_status":200}\n'
+                '[]\n'
+                '{"code":"opencode_empty_stdout"}\n'
+                '{"code":'
+            )
+            row = suite.summary(output, 70, "opencode")
+            self.assertEqual(row["reason"], "opencode_empty_stdout")
+            self.assertEqual(row["last_provider_http_status"], 200)
+
     def test_svg_agent_error_does_not_become_technical_on_nonzero_exit(self):
         with TemporaryDirectory() as tmp:
             output = Path(tmp) / "svg_recall.hard"

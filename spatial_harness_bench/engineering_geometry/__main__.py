@@ -1,19 +1,19 @@
 """Run isolated file-based engineering geometry editing sessions."""
 
 import argparse
-from dataclasses import asdict
 import json
-from math import isfinite
-from pathlib import Path
 import secrets
 import sys
+from dataclasses import asdict
+from math import isfinite
+from pathlib import Path
 
 from .model import TASK_ID
+from .native import NATIVE_AGENTS
 from .sandbox import execute
 from .svg import render_svg
 from .task import FAMILIES, MAX_SEED, make_instance, prompt_for
 from .verifier import verify
-
 
 MAX_COUNT = 1000
 
@@ -23,7 +23,7 @@ def _write_json(path: Path, report: dict) -> None:
 
 
 def run(command: list[str], output: Path, *, image: str, family: str, seed: int, count: int = 1,
-        timeout: float = 180, network: str = "none") -> dict:
+        timeout: float = 180, network: str = "none", native_agent: str | None = None) -> dict:
     if family not in (*FAMILIES, "all"):
         raise ValueError("unknown engineering geometry family")
     if not 1 <= count <= MAX_COUNT or not 0 <= seed <= seed + count - 1 <= MAX_SEED:
@@ -32,6 +32,8 @@ def run(command: list[str], output: Path, *, image: str, family: str, seed: int,
         raise ValueError("timeout must be positive and finite")
     if not command or not image:
         raise ValueError("a Docker image and harness command are required")
+    if native_agent is not None and native_agent not in NATIVE_AGENTS:
+        raise ValueError("unknown native agent profile")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     rows = []
     for current_family in FAMILIES if family == "all" else (family,):
@@ -47,7 +49,8 @@ def run(command: list[str], output: Path, *, image: str, family: str, seed: int,
             row = {"family": current_family, "seed": instance.seed, "artifacts": name,
                    "score": None, "max_score": 1}
             try:
-                outcome = execute(image, command, source, prompt, timeout=timeout, network=network)
+                outcome = execute(image, command, source, prompt, timeout=timeout, network=network,
+                                  native_agent=native_agent)
             except ValueError as exc:
                 row.update(status="technical_error", code="harness_config", detail=str(exc))
             else:
@@ -57,9 +60,11 @@ def run(command: list[str], output: Path, *, image: str, family: str, seed: int,
                     if data is not None:
                         (folder / filename).write_bytes(data)
                 if outcome.technical_error:
-                    row.update(status="technical_error", code="harness_execution", detail=outcome.technical_error)
+                    row.update(status="technical_error", code=outcome.error_code or "harness_execution",
+                               detail=outcome.technical_error)
                 elif outcome.agent_error:
-                    row.update(status="agent_error", score=0, code="invalid_artifact", detail=outcome.agent_error)
+                    row.update(status="agent_error", score=0, code=outcome.error_code or "invalid_artifact",
+                               detail=outcome.agent_error)
                 else:
                     verdict = verify(instance, outcome.output_svg, outcome.status_json)
                     row.update(asdict(verdict), status="passed" if verdict.passed else "agent_error",
@@ -85,6 +90,7 @@ def main() -> int:
     parser.add_argument("--count", type=int, default=1, help="consecutive seeds per selected family")
     parser.add_argument("--image", required=True, help="prebuilt local Docker harness image")
     parser.add_argument("--network", default="none", help="none (default) or evaluator-managed bridge")
+    parser.add_argument("--native-agent", choices=NATIVE_AGENTS, help="classify terminal events from this JSON CLI")
     parser.add_argument("--timeout", type=float, default=180, help="harness deadline per instance, in seconds")
     parser.add_argument("--output", type=Path, required=True, help="new evaluator-only artifact directory")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARG ...] inside the image")
@@ -95,7 +101,7 @@ def main() -> int:
     try:
         report = run(command, args.output, image=args.image, family=args.family,
                      seed=args.seed if args.seed is not None else secrets.randbits(62), count=args.count,
-                     timeout=args.timeout, network=args.network)
+                     timeout=args.timeout, network=args.network, native_agent=args.native_agent)
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 2

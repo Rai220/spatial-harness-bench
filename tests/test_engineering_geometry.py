@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 from spatial_harness_bench.engineering_geometry.__main__ import main, run
 from spatial_harness_bench.engineering_geometry.model import Cable, Circle
 from spatial_harness_bench.engineering_geometry.reference import construct
-from spatial_harness_bench.engineering_geometry.sandbox import SandboxResult, execute
+from spatial_harness_bench.engineering_geometry.sandbox import SandboxResult, _DockerResult, execute
 from spatial_harness_bench.engineering_geometry.svg import SVG_NS, parse_svg, render_svg
 from spatial_harness_bench.engineering_geometry.task import (
     FAMILIES, PILOT_SEEDS, Addition, Instance, Radii, Spacing, Thickness, make_instance, prompt_for,
@@ -40,6 +40,23 @@ def alternate_ring(c):
     return (f"M {c.x - c.r:.9f},{c.y:.9f} "
             f"a {c.r:.9f} {c.r:.9f} 45 1 0 {c.r:.9f} {-c.r:.9f} "
             f"a {c.r:.9f} {c.r:.9f} -12 0 0 {-c.r:.9f} {c.r:.9f} z")
+
+
+class NetworkIsolationTests(unittest.TestCase):
+    def test_standalone_runner_rejects_noninternal_bridges_before_starting_the_agent(self):
+        def inspect(*args):
+            if args[:2] != ("network", "inspect"):
+                self.fail("the runner attempted to start a worker on a non-internal network")
+            result = b"bridge false\n" if "{{.Internal}}" in args[3] else b"bridge\n"
+            return _DockerResult(0, result, b"", False)
+
+        with patch("spatial_harness_bench.engineering_geometry.sandbox._docker",
+                   side_effect=inspect) as docker:
+            result = execute("local", ["agent"], b"<svg/>", "task", timeout=1, network="ordinary-bridge")
+        self.assertIsNotNone(result.technical_error)
+        self.assertIn("internal Docker bridge", result.technical_error)
+        docker.assert_called_once_with("network", "inspect", "--format", "{{.Driver}} {{.Internal}}",
+                                       "ordinary-bridge")
 
 
 class GeometryTests(unittest.TestCase):

@@ -150,10 +150,10 @@ def execute(image: str, command: list[str], input_svg: bytes, prompt: str, *,
     create_attempted = False
     try:
         if network != "none":
-            driver = _required(_docker("network", "inspect", "--format", "{{.Driver}}", network),
-                               "inspect network").strip()
-            if driver != b"bridge":
-                raise _TransportError("only Docker bridge networking is allowed for harnesses")
+            profile = _required(_docker("network", "inspect", "--format", "{{.Driver}} {{.Internal}}", network),
+                                "inspect network").strip()
+            if profile != b"bridge true":
+                raise _TransportError("harness network must be a dedicated internal Docker bridge")
         create_attempted = True
         _required(_docker(
             "create", "--pull=never", "--name", container, "--workdir", "/task",

@@ -1,0 +1,7 @@
+{
+  "task": "pf01",
+  "seed": 0,
+  "requirements": [
+    {"marker": "mark-a", "state": "closed", "visible": true, "anchor": [42, 15], "x_axis": [2, 0], "y_axis": [0, 2]}
+  ]
+}

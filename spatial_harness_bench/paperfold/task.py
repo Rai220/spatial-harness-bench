@@ -1,0 +1,266 @@
+"""Deterministic generation and versioned public/private PaperFold wire formats.
+
+Only the three files returned by public_files go to the agent. instance_json is
+the private evaluator input; it includes the seed and validated requirements,
+never an answer. Version 1 seed generation uses fixed SHA-256 byte assignments
+and print-safe windows (no interpreter-dependent PRNG or rejection search).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from hashlib import sha256
+
+from .model import Instance, Requirement, SCHEMA_VERSION, TASKS, Tolerances
+from .svg import MAX_SVG_BYTES, PALETTES
+from .template import ENVELOPE_V1, Point
+
+PUBLIC_SEEDS = {"pf01": (0, 1, 10, 11, 13), "pf02": (0, 2, 5, 6, 7)}
+OFFLINE_SEEDS = range(1000, 1100)
+ORIENTATIONS = (((2, 0), (0, 2)), ((0, 2), (-2, 0)), ((-2, 0), (0, -2)), ((0, -2), (2, 0)))
+_PROFILES = {
+    "pf01": (("mark-a", "closed", True),),
+    "pf02": (("mark-a", "closed", True), ("mark-a", "open", False),
+             ("mark-b", "closed", False), ("mark-b", "open", True)),
+}
+
+
+def _word(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset:offset + 2], "big")
+
+
+def _sample(data: bytes, offset: int, lo: int, hi: int) -> float:
+    return (10 * lo + _word(data, offset) % (10 * (hi - lo) + 1)) / 10
+
+
+def _visible(marker: str, state: str, anchor: Point, rotation: int) -> Requirement:
+    return Requirement(marker, state, True, anchor, *ORIENTATIONS[rotation])
+
+
+def _seed_ok(seed: object) -> bool:
+    return type(seed) is int and 0 <= seed < 2**63
+
+
+def make_instance(task: str, seed: int) -> Instance:
+    """Build one V0 instance for a lowercase task ID and nonnegative signed 64-bit seed."""
+    if task not in TASKS:
+        raise ValueError(f"unknown PaperFold task: {task!r}")
+    if not _seed_ok(seed):
+        raise ValueError("seed must be a nonnegative signed 64-bit integer")
+    sample = sha256(f"paperfold-v1:{task}:{seed}".encode("ascii")).digest()
+    if task == "pf01":
+        # Every 1-mm tile lies within 2.5 mm of the anchor in each axis.
+        # Top and bottom stay central; the side flaps use the exposed strips
+        # outside both projected trapezoids, away from the side hinges.
+        window = sample[0] % 4
+        xlo, xhi, ylo, yhi = (
+            (34, 66, -23, -8), (34, 66, 77, 91), (-9, -4, 30, 40), (104, 109, 30, 40)
+        )[window]
+        x = _sample(sample, 3, xlo, xhi)
+        y = _sample(sample, 5, ylo, yhi)
+        anchor = ((100 - x, -y), (100 - x, 140 - y), (100 + x, y), (x - 100, y))[window]
+        requirements = (_visible("mark-a", "closed", anchor, sample[1] % 4),)
+    else:
+        # All of A and B are in the top/bottom overlap in V, including
+        # every orientation of B shifted +4 mm in V for the open-state probe.
+        ax, ay = _sample(sample, 3, 55, 70), _sample(sample, 5, -38, -34)
+        bx, by = _sample(sample, 7, 30, 45), _sample(sample, 9, 102, 106)
+        requirements = (
+            _visible("mark-a", "closed", (100 - ax, -ay), sample[1] % 4),
+            Requirement("mark-a", "open", False),
+            Requirement("mark-b", "closed", False),
+            _visible("mark-b", "open", (100 - bx, 140 - by), sample[2] % 4),
+        )
+    return Instance(task, seed, requirements)
+
+
+def _json(data: object) -> bytes:
+    return (json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+
+def _requirements(instance: Instance) -> list[dict]:
+    return [
+        {"marker": rule.marker, "state": rule.state, "visible": rule.visible}
+        | ({"anchor": rule.anchor, "x_axis": rule.x_axis, "y_axis": rule.y_axis} if rule.visible else {})
+        for rule in instance.requirements
+    ]
+
+
+def _public_spec(instance: Instance) -> dict:
+    template = instance.template
+    xmin, ymin, xmax, ymax = template.print_bounds
+    return {
+        "task": instance.task,
+        "schema_version": SCHEMA_VERSION,
+        "template_version": template.id,
+        "chart": {"units": "mm", "x_positive": "right", "y_positive": "down",
+                  "print": "U", "observation": "V"},
+        "panels": [{"id": panel.id, "polygon_U": panel.polygon, "hinge_U": panel.hinge}
+                   for panel in template.panels],
+        "camera": {"unfolded_U_to_V": asdict(template.camera), "view_bounds_V": template.view_bounds,
+                   "looks_at": "nonprinted side of the unfolded sheet"},
+        "fold_rule": {"projection": "For a folded panel, first reflect in its hinge line in U, then apply "
+                                     "that same camera map.",
+                      "printed_side_facing_camera_angle": 180},
+        "states": {state.id: {"poses_far_to_near": [asdict(pose) for pose in state.poses]}
+                   for state in template.states},
+        "requirements": _requirements(instance),
+        "visibility": {"minimum_visible": instance.tolerances.minimum_visible,
+                       "maximum_hidden": instance.tolerances.maximum_hidden,
+                       "paper_opaque_on_both_sides": True},
+        "answer": {"file": "answer.svg", "units": "mm", "viewBox": (xmin, ymin, xmax - xmin, ymax - ymin),
+                   "width": f"{xmax - xmin:g}mm", "height": f"{ymax - ymin:g}mm",
+                   "tile_size_mm": instance.tolerances.tile_size,
+                   "tile_size_tolerance_mm": instance.tolerances.tile_tolerance,
+                   "position_tolerance_mm": instance.tolerances.position,
+                   "axis_tolerance_mm": instance.tolerances.axis,
+                   "max_bytes": MAX_SVG_BYTES, "palettes": {m: PALETTES[m] for m in instance.markers}},
+    }
+
+
+def _points(values: tuple[float, ...]) -> str:
+    return "(" + ", ".join(f"{x:g}" for x in values) + ")"
+
+
+def _prompt(spec: dict) -> str:
+    answer = spec["answer"]
+    camera = spec["camera"]
+    a, b, c, d, tx, ty = (camera["unfolded_U_to_V"][key] for key in ("a", "b", "c", "d", "tx", "ty"))
+    lines = [
+        f"PaperFold {spec['task'].upper()} — Inverse Decoration Benchmark",
+        f"Use template.svg ({spec['template_version']}) and task.json as the fixed foldable sheet. "
+        f"Submit only {answer['file']}, the transparent print layer; do not copy or change the template.",
+        "",
+        "U is the unfolded print chart (SVG coordinates); V is the assembled observation chart. "
+        "Both are in millimetres, x right and y down. Negative U coordinates are allowed. "
+        f"V frame bounds (xmin, ymin, xmax, ymax): {_points(camera['view_bounds_V'])}.",
+        f"For an unfolded panel, project (x,y) in U to "
+        f"({a:g}·x {b:+g}·y {tx:+g}, {c:g}·x {d:+g}·y {ty:+g}) in V. "
+        f"{spec['fold_rule']['projection']} Only panels folded "
+        f"{spec['fold_rule']['printed_side_facing_camera_angle']} degrees face the camera with their printed side. "
+        "All paper is opaque from either side, whether it carries a marker or not. "
+        "Nothing outside the V frame is visible.",
+        "States (far to near, angle from the unfolded pose):",
+    ]
+    for name, state in spec["states"].items():
+        lines.append(f"- {name}: " + ", ".join(f"{pose['panel']} {pose['angle']}°" for pose in state["poses_far_to_near"]))
+    lines.extend(("", "Targets in V (axis vectors are displacements from the origin tile center):"))
+    for rule in spec["requirements"]:
+        label = f"- {rule['marker']} in {rule['state']}:"
+        if rule["visible"]:
+            lines.append(f"{label} visible; anchor {_points(rule['anchor'])}; "
+                         f"x-tip offset {_points(rule['x_axis'])}; y-tip offset {_points(rule['y_axis'])}.")
+        else:
+            lines.append(f"{label} hidden; no pose target in this state.")
+    lines.extend((
+        f"Anchor and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
+        f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.",
+        f"Each visible tile must have at least {spec['visibility']['minimum_visible']:.0%} of its area visible; "
+        f"each hidden tile may show at most {spec['visibility']['maximum_hidden']:.0%}. "
+        "One print layer must satisfy all stated conditions.",
+        "",
+        "Answer SVG V0:",
+        f'- UTF-8, at most {answer["max_bytes"]} bytes; root svg in http://www.w3.org/2000/svg; '
+        f'width="{answer["width"]}" height="{answer["height"]}" '
+        f'viewBox="{" ".join(f"{v:g}" for v in answer["viewBox"])}".',
+        '- Inside the root, exactly one g with the matching id for each requested marker; '
+        'inside each g, exactly three rect elements with x/y/width/height/fill only. '
+        'No other elements or attributes.',
+        f"- Each rect is {answer['tile_size_mm']:g} mm square "
+        f"(±{answer['tile_size_tolerance_mm']:g} mm per dimension). "
+        "Use finite decimal numbers (optional sign, fraction and e/E exponent) without inline units "
+        "for rectangle coordinates and dimensions (at most 64 characters per token, absolute exponent at most 308). "
+        "No tile overlap. "
+        "All three tiles of each marker must lie on one panel, within the sheet, without touching or crossing a hinge.",
+        "- No transform attributes, including a single composed matrix or nested transforms. "
+        "Expand all transforms into explicit U coordinates. No styles, text, scripts, filters, "
+        "transparency, use, DTD, entities or external resources.",
+    ))
+    for marker, palette in answer["palettes"].items():
+        lines.append(f"- {marker} fill colors: " + ", ".join(f"{role}={fill}" for role, fill in palette.items()) + ".")
+    return "\n".join(lines) + "\n"
+
+
+def _template_svg(spec: dict) -> bytes:
+    answer = spec["answer"]
+    view_box = " ".join(f"{value:g}" for value in answer["viewBox"])
+    lines = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{answer["width"]}" height="{answer["height"]}" '
+             f'viewBox="{view_box}">']
+    for panel in spec["panels"]:
+        points = " ".join(f"{x:g},{y:g}" for x, y in panel["polygon_U"])
+        lines.append(f'  <polygon id="{panel["id"]}" points="{points}" fill="none" stroke="#555" stroke-width=".25"/>')
+    for panel in spec["panels"]:
+        if panel["hinge_U"] is not None:
+            (x, y), (u, v) = panel["hinge_U"]
+            lines.append(f'  <line id="hinge-{panel["id"]}" x1="{x:g}" y1="{y:g}" x2="{u:g}" y2="{v:g}" '
+                         'stroke="#5e81ac" stroke-width=".25" stroke-dasharray="1 1"/>')
+    return ("\n".join([*lines, "</svg>"]) + "\n").encode()
+
+
+def public_files(instance: Instance) -> dict[str, bytes]:
+    """Return exactly the three agent inputs, with UTF-8 deterministic bytes."""
+    spec = _public_spec(instance)
+    return {"template.svg": _template_svg(spec), "task.json": _json(spec), "prompt.txt": _prompt(spec).encode()}
+
+
+def instance_json(instance: Instance) -> bytes:
+    """Serialize the private instance. V1 permits only the fixed template and tolerances."""
+    if instance.template != ENVELOPE_V1 or instance.tolerances != Tolerances():
+        raise ValueError("private wire format supports envelope-v1 with fixed tolerances")
+    payload = _json({"schema_version": SCHEMA_VERSION, "template_version": instance.template.id,
+                     "task": instance.task, "seed": instance.seed, "requirements": _requirements(instance)})
+    load_instance(payload)  # Refuse to emit unrepresentable evaluator-only counterfactuals.
+    return payload
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    value = {}
+    for key, member in pairs:
+        if key in value:
+            raise ValueError("duplicate instance JSON key")
+        value[key] = member
+    return value
+
+
+def _point(value: object, low: float, high: float) -> Point:
+    if not isinstance(value, list) or len(value) != 2 or not all(
+        type(coord) in (int, float) and low <= coord <= high for coord in value
+    ):
+        raise ValueError("invalid private instance point")
+    return value[0], value[1]
+
+
+def load_instance(data: bytes) -> Instance:
+    """Validate a private instance; reject unknown versions, fields or V0 target profiles."""
+    try:
+        spec = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys)
+        if (not isinstance(spec, dict)
+            or spec.keys() != {"schema_version", "template_version", "task", "seed", "requirements"}
+            or type(spec["schema_version"]) is not int
+            or spec["schema_version"] != SCHEMA_VERSION
+            or spec["template_version"] != ENVELOPE_V1.id
+            or spec["task"] not in TASKS
+            or not _seed_ok(spec["seed"])
+        ):
+            raise ValueError("invalid private instance header")
+        profile = _PROFILES[spec["task"]]
+        if not isinstance(spec["requirements"], list) or len(profile) != len(spec["requirements"]):
+            raise ValueError("invalid private instance requirements")
+        requirements = []
+        for wire, (marker, state, visible) in zip(spec["requirements"], profile, strict=True):
+            keys = {"marker", "state", "visible"} | ({"anchor", "x_axis", "y_axis"} if visible else set())
+            if (not isinstance(wire, dict) or wire.keys() != keys or wire["marker"] != marker
+                or wire["state"] != state or wire["visible"] is not visible):
+                raise ValueError("invalid private instance requirement")
+            if not visible:
+                requirements.append(Requirement(marker, state, False))
+                continue
+            anchor = _point(wire["anchor"], 0, 100)
+            axes = (_point(wire["x_axis"], -2, 2), _point(wire["y_axis"], -2, 2))
+            if anchor[1] > ENVELOPE_V1.view_bounds[3] or axes not in ORIENTATIONS:
+                raise ValueError("invalid V0 target pose")
+            requirements.append(Requirement(marker, state, True, anchor, *axes))
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("invalid private instance encoding") from exc
+    return Instance(spec["task"], spec["seed"], tuple(requirements))

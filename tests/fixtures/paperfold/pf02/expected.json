@@ -1,0 +1,14 @@
+{
+  "mark-a": {
+    "panel": "top",
+    "unfolded_centers": [[62, -35], [60, -35], [62, -37]],
+    "closed": {"centers": [[38, 35], [40, 35], [38, 37]], "print_side": true, "visible_fractions": [1, 1, 1]},
+    "open": {"centers": [[38, -35], [40, -35], [38, -37]], "print_side": false, "visible_fractions": [0, 0, 0]}
+  },
+  "mark-b": {
+    "panel": "bottom",
+    "unfolded_centers": [[38, 105], [36, 105], [38, 103]],
+    "closed": {"centers": [[62, 35], [64, 35], [62, 37]], "print_side": true, "visible_fractions": [0, 0, 0]},
+    "open": {"centers": [[62, 35], [64, 35], [62, 37]], "print_side": true, "visible_fractions": [1, 1, 1]}
+  }
+}

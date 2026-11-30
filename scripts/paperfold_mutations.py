@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Prove that selected PaperFold tests reject seven deliberately broken implementations."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path("spatial_harness_bench/paperfold")
+UNIT = "test_paperfold_oracles.py"
+
+MUTATIONS = {
+    "camera_no_reflection": (
+        "template.py", "projection = self.camera.compose(flattened)", "projection = flattened",
+        "test_pf01_manual_fold",
+    ),
+    "swap_top_and_bottom": (
+        "template.py", "        return tuple(surfaces)\n",
+        "        if state_id == \"closed\":\n            surfaces[-2], surfaces[-1] = surfaces[-1], surfaces[-2]\n"
+        "        return tuple(surfaces)\n",
+        "test_pf02_manual_fold",
+    ),
+    "opaque_blank_face_becomes_transparent": (
+        "verifier.py", "masks = tuple(surface.polygon for surface in upper)",
+        "masks = tuple(surface.polygon for surface in upper if surface.print_visible)",
+        "test_nonprinting_in_frame_panel_is_still_opaque",
+    ),
+    "sum_masks_instead_of_union": (
+        "geometry.py",
+        "    fragments = [initial]\n    for mask in masks:",
+        "    return max(0.0, (area(initial) - fsum(area(intersection(initial, m)) for m in masks)) / original)\n"
+        "    fragments = [initial]\n    for mask in masks:",
+        "test_rectangular_mask_union",
+    ),
+    "half_turn_instead_of_hinge_reflection": (
+        "template.py", "return Affine(a, b, b, d, x - a * x - b * y, y - b * x - d * y)",
+        "return Affine(-1, 0, 0, -1, x + u, y + v)",
+        "test_fixed_envelope_surface_projection_and_side",
+    ),
+    "no_print_side_flip": (
+        "template.py", "projection.polygon(panel.polygon), pose.angle == 180)",
+        "projection.polygon(panel.polygon), False)",
+        "test_fixed_envelope_surface_projection_and_side",
+    ),
+    "always_score_closed": (
+        "verifier.py", "return instance.template.surfaces(state)",
+        "return instance.template.surfaces('closed' if state == 'open' else state)",
+        "test_pf02_closed_only_witness",
+    ),
+}
+
+
+def test(root: Path, selector: str) -> subprocess.CompletedProcess:
+    environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
+                           "-s", "tests", "-p", UNIT, "-k", selector],
+                          cwd=root, env=environment, capture_output=True, text=True, timeout=30)
+
+
+def run() -> dict:
+    rows = []
+    for name, (file, old, new, selector) in MUTATIONS.items():
+        baseline = test(ROOT, selector)
+        baseline_evaluated = bool(re.search(r"\bRan [1-9]\d* tests?", baseline.stderr))
+        with TemporaryDirectory(prefix="paperfold-mutation-") as temporary:
+            sandbox = Path(temporary)
+            (sandbox / "tests").mkdir()
+            shutil.copytree(ROOT / PACKAGE, sandbox / PACKAGE, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copy2(ROOT / PACKAGE.parent / "__init__.py", sandbox / PACKAGE.parent / "__init__.py")
+            shutil.copy2(ROOT / "tests" / UNIT, sandbox / "tests" / UNIT)
+            shutil.copytree(ROOT / "tests" / "fixtures" / "paperfold", sandbox / "tests" / "fixtures" / "paperfold")
+            path = sandbox / PACKAGE / file
+            source = path.read_text()
+            if source.count(old) != 1:
+                raise ValueError(f"Mutation target {name} must uniquely match {path.name}")
+            path.write_text(source.replace(old, new))
+            changed = test(sandbox, selector)
+        target_assertion_failed = bool(re.search(rf"^FAIL: {re.escape(selector)}\s", changed.stderr, re.MULTILINE))
+        rows.append({"mutation": name, "test": selector,
+                     "baseline_passed": baseline.returncode == 0 and baseline_evaluated,
+                     "detected": changed.returncode == 1 and target_assertion_failed,
+                     "mutated_result": changed.stderr})
+    status = all(row["detected"] and row["baseline_passed"] for row in rows)
+    return {"status": "passed" if status else "failed", "mutations": rows}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    report = run()
+    data = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    if args.output:
+        with args.output.open("x") as output:
+            output.write(data)
+    else:
+        print(data, end="")
+    return int(report["status"] != "passed")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

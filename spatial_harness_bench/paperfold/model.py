@@ -9,11 +9,13 @@ from .template import Bounds, ENVELOPE_V1, Point, Template
 TASKS = ("pf01", "pf02")  # Stable, calibrated V0 suite.
 WINDOW_TASK = "pf02-window"
 EDGE_TASK = "pf02-edge"
-PAIR_TASKS = (WINDOW_TASK, EDGE_TASK)
+BAND_TASK = "pf02-band"
+PAIR_TASKS = (WINDOW_TASK, EDGE_TASK, BAND_TASK)
 SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS)
 SCHEMA_VERSION = 1
 WINDOW_SCHEMA_VERSION = 2
 EDGE_SCHEMA_VERSION = 3
+BAND_SCHEMA_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class Requirement:
     x_axis: Point | None = None  # displacement, not absolute position
     y_axis: Point | None = None
     anchor_window: Bounds | None = None  # Inclusive V bounds, alternative to an exact anchor.
+    origin_visible_fraction_range: tuple[float, float] | None = None  # Replaces all-tile visibility.
 
 
 @dataclass(frozen=True)

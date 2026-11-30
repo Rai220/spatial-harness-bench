@@ -41,6 +41,7 @@ class Observation:
     axis_errors: dict[str, float]
     chirality: int | None
     target_chirality: int | None
+    visibility_roles: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,11 @@ class Verdict:
     unassessed: dict[str, str] | None = None
 
     def as_dict(self) -> dict:
-        return {**asdict(self), "score": int(self.passed), "max_score": 1,
+        result = asdict(self)
+        for item in result["observations"]:
+            if item["visibility_roles"] is None:
+                del item["visibility_roles"]  # Legacy observations apply to all three tiles.
+        return {**result, "score": int(self.passed), "max_score": 1,
                 "status": "passed" if self.passed else "agent_error",
                 "code": self.codes[0] if self.codes else "accepted"}
 
@@ -153,10 +158,13 @@ def _observe(instance: Instance, requirement: Requirement, tiles: dict[str, Rect
         axis_errors = {"x": _maximum_error(u, requirement.x_axis), "y": _maximum_error(v, requirement.y_axis)}
         actual_sign = _sign(cross(u, v))
         target_sign = _sign(cross(requirement.x_axis, requirement.y_axis))
-    allowed = ((instance.tolerances.minimum_visible, 1.0) if requirement.visible
-               else (0.0, instance.tolerances.maximum_hidden))
+    band = requirement.origin_visible_fraction_range
+    allowed = band if band is not None else (
+        (instance.tolerances.minimum_visible, 1.0) if requirement.visible else (0.0, instance.tolerances.maximum_hidden)
+    )
     return Observation(requirement.marker, requirement.state, panel, requirement.visible, carrier.print_visible,
-                       centers, fractions, allowed, occluders, position_error, axis_errors, actual_sign, target_sign)
+                       centers, fractions, allowed, occluders, position_error, axis_errors, actual_sign, target_sign,
+                       ("origin",) if band is not None else None)
 
 
 def evaluate(instance: Instance, markers: Layer) -> Verdict:
@@ -192,7 +200,12 @@ def evaluate(instance: Instance, markers: Layer) -> Verdict:
             record("chirality_correct", seen.chirality != 0 and seen.chirality == seen.target_chirality, "mirrored")
             record("orientation_correct", all(err <= tol.axis + COMPARE_EPS for err in seen.axis_errors.values()),
                    "wrong_orientation")
-        if req.visible:
+        if req.origin_visible_fraction_range is not None:
+            lower, upper = seen.allowed_visible_fraction
+            fraction = seen.visible_fractions["origin"]
+            record(f"visibility_{req.state}_correct", lower - FRACTION_EPS <= fraction <= upper + FRACTION_EPS,
+                   "wrong_visibility_fraction")
+        elif req.visible:
             record(f"visibility_{req.state}_correct",
                    all(fraction + FRACTION_EPS >= tol.minimum_visible for fraction in seen.visible_fractions.values()),
                    "wrong_side" if not seen.print_visible else "occluded")

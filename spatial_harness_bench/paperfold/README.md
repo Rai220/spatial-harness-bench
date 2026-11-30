@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window` and `pf02-edge` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge` and `pf02-band` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window mutations and one PF02-edge mutation in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge and two PF02-band mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -186,5 +186,39 @@ solve the full set by reading the slope direction and choosing a safe
 side; it need not compute the exact depth, slope magnitude or clipped area.
 This is not a general test of multiple occluders, arbitrary folds or
 paper design.
+
+## Optional variant: PF02-band
+
+PF02-band uses the slanted-edge template and the same two states and print
+layer as PF02-edge. In the closed view, only B's **origin tile** must have
+between **45% and 55% of its area visible**, endpoints inclusive. The other
+two B tiles have no visibility condition in this state. In the open view,
+all three B tiles must still be visible at the given window/axes. A keeps its
+usual targets. Match the supplied shape and SVG viewport; this variant uses
+schema 4 and adds `origin_visible_fraction_range` to the closed B rule.
+
+An even/odd seed pair keeps all pose and visibility targets identical;
+the top tip shifts by **1 mm vertically in the closed view**, with unchanged
+direction and slope magnitude. A correct answer for one edge position
+therefore need not (and cannot) pass for the other. In the central region
+the observed fraction is `0.5 + d/h`, where `d` is the origin's signed
+vertical offset from the edge and `h` is the actual tile height. The
+allowed strip is at most 0.102 mm thick even with the permitted width/height
+tolerances. The two strips are disjoint.
+
+Five public pairs start at `0, 6, 8, 12, 16`. The reproducible audit adds
+100 pairs with even starts 1024–1222. An answer independent of the
+one-millimetre shift can pass at most one member per pair.
+
+The task **requires locating the edge**, not computing an arbitrary
+intersection: placing the tile center on the edge achieves 50% by
+central symmetry. It remains an idealized single-occluder task.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold.band_audit --output ./band-audit.json
+uv run python -m spatial_harness_bench.paperfold run --task pf02-band \
+  --seed 0 --pairs 1 --image <local-harness-image> --output ./band-pair \
+  -- <harness> <file-agent-flags>
+```
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

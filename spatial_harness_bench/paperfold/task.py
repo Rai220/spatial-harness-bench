@@ -13,6 +13,8 @@ from dataclasses import asdict
 from hashlib import sha256
 
 from .model import (
+    BAND_SCHEMA_VERSION,
+    BAND_TASK,
     EDGE_SCHEMA_VERSION,
     EDGE_TASK,
     SCHEMA_VERSION,
@@ -36,8 +38,10 @@ from .template import (
 PUBLIC_SEEDS = {"pf01": (0, 1, 10, 11, 13), "pf02": (0, 2, 5, 6, 7)}
 OFFLINE_SEEDS = range(1000, 1100)
 ORIENTATIONS = (((2, 0), (0, 2)), ((0, 2), (-2, 0)), ((-2, 0), (0, -2)), ((0, -2), (2, 0)))
-_WINDOW_TASKS = (WINDOW_TASK, EDGE_TASK)
+_SLANTED_TASKS = (EDGE_TASK, BAND_TASK)
+_WINDOW_TASKS = (WINDOW_TASK, *_SLANTED_TASKS)
 _EDGE_WINDOW: Bounds = (33, 38, 67, 47)
+_BAND_FRACTION = (0.45, 0.55)
 _WINDOW_PROFILE = (("mark-a", "closed", True), ("mark-a", "open", False),
                    ("mark-b", "closed", None), ("mark-b", "open", True))
 _PROFILES = {
@@ -47,6 +51,8 @@ _PROFILES = {
     # None means either visibility outcome is permitted and carries no pose.
     WINDOW_TASK: _WINDOW_PROFILE,
     EDGE_TASK: _WINDOW_PROFILE,
+    BAND_TASK: (("mark-a", "closed", True), ("mark-a", "open", False),
+                ("mark-b", "closed", True), ("mark-b", "open", True)),
 }
 
 
@@ -102,7 +108,25 @@ def _edge_instance(seed: int) -> Instance:
     ), template=edge_template(*depths))
 
 
+def _band_instance(seed: int) -> Instance:
+    # A pair has the same poses, slope, and fractional target. The odd case
+    # extends the closing edge by one millimetre at both tip endpoints.
+    sample = sha256(f"paperfold-v4:{BAND_TASK}:{seed // 2}".encode("ascii")).digest()
+    mid = (33, 51)[sample[7] % 2] + seed % 2
+    signed_half = (18 + sample[8] % 4) * (1 if sample[9] % 2 == 0 else -1)
+    anchor = (_sample(sample, 3, 38, 46), _sample(sample, 5, 10, 16))
+    x_axis, y_axis = ORIENTATIONS[sample[2] % 4]
+    return Instance(BAND_TASK, seed, (
+        _visible("mark-a", "closed", anchor, sample[1] % 4),
+        Requirement("mark-a", "open", False),
+        Requirement("mark-b", "closed", True, origin_visible_fraction_range=_BAND_FRACTION),
+        Requirement("mark-b", "open", True, x_axis=x_axis, y_axis=y_axis, anchor_window=_EDGE_WINDOW),
+    ), template=edge_template(mid - signed_half, mid + signed_half))
+
+
 def _schema_version(task: str) -> int:
+    if task == BAND_TASK:
+        return BAND_SCHEMA_VERSION
     if task == EDGE_TASK:
         return EDGE_SCHEMA_VERSION
     return WINDOW_SCHEMA_VERSION if task == WINDOW_TASK else SCHEMA_VERSION
@@ -118,6 +142,8 @@ def make_instance(task: str, seed: int) -> Instance:
         return _window_instance(seed)
     if task == EDGE_TASK:
         return _edge_instance(seed)
+    if task == BAND_TASK:
+        return _band_instance(seed)
     sample = sha256(f"paperfold-v1:{task}:{seed}".encode("ascii")).digest()
     if task == "pf01":
         # Every 1-mm tile lies within 2.5 mm of the anchor in each axis.
@@ -153,7 +179,9 @@ def _requirements(instance: Instance) -> list[dict]:
     return [
         {"marker": rule.marker, "state": rule.state, "visible": rule.visible}
         | {key: value for key, value in (("anchor", rule.anchor), ("anchor_window", rule.anchor_window),
-                                        ("x_axis", rule.x_axis), ("y_axis", rule.y_axis)) if value is not None}
+                                        ("x_axis", rule.x_axis), ("y_axis", rule.y_axis),
+                                        ("origin_visible_fraction_range", rule.origin_visible_fraction_range))
+           if value is not None}
         for rule in instance.requirements
     ]
 
@@ -219,7 +247,12 @@ def _prompt(spec: dict) -> str:
     lines.extend(("", "Targets in V (axis vectors are displacements from the origin tile center):"))
     for rule in spec["requirements"]:
         label = f"- {rule['marker']} in {rule['state']}:"
-        if not rule["visible"]:
+        if "origin_visible_fraction_range" in rule:
+            low, high = rule["origin_visible_fraction_range"]
+            lines.append(f"{label} the origin tile must have {low:.0%}–{high:.0%} of its total area visible "
+                         "(inclusive). This replaces the default visibility rule for this marker in this "
+                         "state: there is no visibility target for the x-tip and y-tip tiles, and no pose target.")
+        elif not rule["visible"]:
             lines.append(f"{label} hidden; no pose target in this state.")
         elif "anchor_window" in rule:
             lines.append(f"{label} visible; anchor window (xmin, ymin, xmax, ymax) {_points(rule['anchor_window'])}; "
@@ -235,10 +268,12 @@ def _prompt(spec: dict) -> str:
                      "boundary. Only the origin center is constrained by the window. The other tile centers and all "
                      "tile edges may lie outside it. There is no outside tolerance for the window.")
     position_target = "An exact anchor" if has_window else "Anchor"
+    visibility_prefix = "Default visibility rule: " if spec["task"] == BAND_TASK else ""
     lines.extend((
         f"{position_target} and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
         f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.",
-        f"Each visible tile must have at least {spec['visibility']['minimum_visible']:.0%} of its area visible; "
+        f"{visibility_prefix}Each visible tile must have at least {spec['visibility']['minimum_visible']:.0%} "
+        "of its area visible; "
         f"each hidden tile may show at most {spec['visibility']['maximum_hidden']:.0%}. "
         "One print layer must satisfy all stated conditions.",
         "",
@@ -288,14 +323,13 @@ def public_files(instance: Instance) -> dict[str, bytes]:
 
 def instance_json(instance: Instance) -> bytes:
     """Serialize the private instance with the task-specific requirement schema."""
-    is_edge = instance.task == EDGE_TASK
-    if not is_edge and (instance.template != ENVELOPE_V1 or instance.tolerances != Tolerances()):
-        raise ValueError("private wire format supports envelope-v1 with fixed tolerances")
+    slanted = instance.task in _SLANTED_TASKS
+    expected_template = EDGE_TEMPLATE_ID if slanted else ENVELOPE_V1.id
+    if instance.tolerances != Tolerances() or (not slanted and instance.template != ENVELOPE_V1):
+        raise ValueError(f"private wire format supports {expected_template} with fixed tolerances")
     spec = {"schema_version": _schema_version(instance.task), "template_version": instance.template.id,
             "task": instance.task, "seed": instance.seed, "requirements": _requirements(instance)}
-    if is_edge:
-        if instance.tolerances != Tolerances():
-            raise ValueError("private wire format supports envelope-edge-v1 with fixed tolerances")
+    if slanted:
         spec["top_tip_depths"] = edge_depths(instance.template)
     payload = _json(spec)
     load_instance(payload)  # Refuse to emit unrepresentable evaluator-only counterfactuals.
@@ -336,19 +370,19 @@ def load_instance(data: bytes) -> Instance:
         if not isinstance(spec, dict) or spec.get("task") not in SUPPORTED_TASKS:
             raise ValueError("invalid private instance header")
         task = spec["task"]
-        is_edge = task == EDGE_TASK
+        slanted = task in _SLANTED_TASKS
         header_keys = {"schema_version", "template_version", "task", "seed", "requirements"}
-        if is_edge:
+        if slanted:
             header_keys.add("top_tip_depths")
         if (spec.keys() != header_keys
             or type(spec["schema_version"]) is not int
-            or spec["template_version"] != (EDGE_TEMPLATE_ID if is_edge else ENVELOPE_V1.id)
+            or spec["template_version"] != (EDGE_TEMPLATE_ID if slanted else ENVELOPE_V1.id)
             or spec["schema_version"] != _schema_version(task)
             or not _seed_ok(spec["seed"])
         ):
             raise ValueError("invalid private instance header")
         template = ENVELOPE_V1
-        if is_edge:
+        if slanted:
             depths = spec["top_tip_depths"]
             if not isinstance(depths, list) or len(depths) != 2 or any(type(depth) is not int for depth in depths):
                 raise ValueError("invalid private top tip depths")
@@ -359,15 +393,24 @@ def load_instance(data: bytes) -> Instance:
         requirements = []
         for wire, (marker, state, visible) in zip(spec["requirements"], profile, strict=True):
             has_window = task in _WINDOW_TASKS and (marker, state) == ("mark-b", "open")
+            has_band = task == BAND_TASK and (marker, state) == ("mark-b", "closed")
             keys = {"marker", "state", "visible"}
-            if visible is True:
+            if has_band:
+                keys.add("origin_visible_fraction_range")
+            elif visible is True:
                 keys |= {"x_axis", "y_axis", "anchor_window" if has_window else "anchor"}
             if (not isinstance(wire, dict) or wire.keys() != keys or wire["marker"] != marker
                 or wire["state"] != state or type(wire["visible"]) is not bool
                 or (visible is not None and wire["visible"] is not visible)):
                 raise ValueError("invalid private instance requirement")
+            if has_band:
+                band = _point(wire["origin_visible_fraction_range"], 0, 1)
+                if band != _BAND_FRACTION:
+                    raise ValueError("invalid private origin visibility band")
+                requirements.append(Requirement(marker, state, True, origin_visible_fraction_range=band))
+                continue
             if visible is not True:
-                if is_edge and (marker, state) == ("mark-b", "closed") and wire["visible"] is not bool(spec["seed"] % 2):
+                if task == EDGE_TASK and (marker, state) == ("mark-b", "closed") and wire["visible"] is not bool(spec["seed"] % 2):
                     raise ValueError("invalid private closed B visibility for edge seed")
                 requirements.append(Requirement(marker, state, wire["visible"]))
                 continue
@@ -376,7 +419,7 @@ def load_instance(data: bytes) -> Instance:
                 raise ValueError("invalid target axes")
             if has_window:
                 window = _bounds(wire["anchor_window"])
-                if is_edge and window != _EDGE_WINDOW:
+                if slanted and window != _EDGE_WINDOW:
                     raise ValueError("invalid private edge anchor window")
                 requirements.append(Requirement(marker, state, True, x_axis=x_axis, y_axis=y_axis,
                                                 anchor_window=window))

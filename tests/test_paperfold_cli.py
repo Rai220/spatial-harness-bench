@@ -295,3 +295,27 @@ class PaperFoldCLITests(TestCase):
             self.assertEqual(len(set(expected_depths)), 4)
             for left, right in zip(expected_depths[::2], expected_depths[1::2], strict=True):
                 self.assertEqual(left, right)
+
+    def test_band_pairs_share_fraction_goal_and_shift_the_surveyed_edge(self):
+        with TemporaryDirectory() as temp, patch.object(cli, "randbits", return_value=615):
+            root = Path(temp) / "band"
+            specs = []
+
+            def execute(**payload):
+                specs.append(json.loads(payload["files"]["task.json"]))
+                return SandboxResult(agent_error="fixture has no submission", error_code="missing_artifact")
+
+            with patch.object(cli, "execute", side_effect=execute):
+                self.assertEqual(cli.main(["run", "--task", "pf02-band", "--pairs", "1", "--image", "fixture",
+                                           "--output", str(root), "--", "fixture"]), 1)
+            manifest = json.loads((root / "manifest.json").read_bytes())
+            self.assertEqual((manifest["seed"], manifest["pair_count"], manifest["completed"]), (1230, 1, 2))
+            self.assertEqual(specs[0]["requirements"], specs[1]["requirements"])
+            self.assertEqual(specs[0]["requirements"][2]["origin_visible_fraction_range"], [0.45, 0.55])
+            tips = []
+            for spec in specs:
+                self.assertEqual((spec["task"], spec["schema_version"]), ("pf02-band", 4))
+                self.assertNotIn("top_tip_depths", spec)
+                top = next(p for p in spec["panels"] if p["id"] == "top")
+                tips.append([(-y) for _, y in top["polygon_U"][2:]])
+            self.assertEqual(tips[1], [d + 1 for d in tips[0]])

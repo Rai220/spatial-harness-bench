@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("spatial_harness_bench/paperfold")
 UNIT = "test_paperfold_oracles.py"
 WINDOW_UNIT = "test_paperfold_window.py"
+BAND_UNIT = "test_paperfold_band.py"
 
 MUTATIONS = {
     "camera_no_reflection": (
@@ -71,12 +72,25 @@ WINDOW_MUTATIONS = {
         "test_region_boundary_is_inclusive_without_point_tolerance",
     ),
     "ignore_window_closed_b_visibility": (
-        "verifier.py", '        if req.visible:\n            record(f"visibility_',
+        "verifier.py", '        if req.origin_visible_fraction_range is not None:\n',
         '        if instance.task == "pf02-window" and (req.marker, req.state) == ("mark-b", "closed"):\n'
         '            continue\n'
-        '        if req.visible:\n'
-        '            record(f"visibility_',
+        '        if req.origin_visible_fraction_range is not None:\n',
         "test_literal_pair_rejects_only_closed_visibility_in_both_directions",
+    ),
+}
+
+
+BAND_MUTATIONS = {
+    "ignore_band_upper_bound": (
+        "verifier.py", "lower - FRACTION_EPS <= fraction <= upper + FRACTION_EPS",
+        "lower - FRACTION_EPS <= fraction",
+        "test_partial_fraction_thresholds_accept_both_endpoints_and_reject_outside",
+    ),
+    "require_all_closed_band_tiles": (
+        "verifier.py", "lower - FRACTION_EPS <= fraction <= upper + FRACTION_EPS",
+        "all(lower - FRACTION_EPS <= tile <= upper + FRACTION_EPS for tile in seen.visible_fractions.values())",
+        "test_closed_band_ignores_other_tiles_but_requires_full_open_visibility",
     ),
 }
 
@@ -90,8 +104,8 @@ def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
 
 def run() -> dict:
     rows = []
-    targets = [(unit, name, mutation) for unit, group in ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS))
-               for name, mutation in group.items()]
+    groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS))
+    targets = [(unit, name, mutation) for unit, group in groups for name, mutation in group.items()]
     for unit, name, (file, old, new, selector) in targets:
         baseline = test(ROOT, unit, selector)
         baseline_evaluated = bool(re.search(r"\bRan [1-9]\d* tests?", baseline.stderr))

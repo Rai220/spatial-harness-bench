@@ -170,3 +170,102 @@ class PaperFoldCLITests(TestCase):
             self.assertEqual(spec["schema_version"], 2)
             self.assertEqual(spec["requirements"][-1]["state"], "open")
             self.assertIn("anchor_window", spec["requirements"][-1])
+
+    def test_interruption_between_attempts_preserves_manifest_and_completed_result(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "run"
+            good = solve(make_instance("pf01", 0))
+            image = "sha256:" + 64 * "a"
+            initial = []
+            manifest_path = root / "manifest.json"
+
+            def execute(**_kwargs):
+                if initial:
+                    raise KeyboardInterrupt
+                initial.append(json.loads(manifest_path.read_bytes()) if manifest_path.exists() else None)
+                return SandboxResult(answer=good, image_id=image, returncode=0)
+
+            with patch.object(cli, "execute", side_effect=execute), self.assertRaises(KeyboardInterrupt):
+                cli.run(["fixture"], root, image="local", task="pf01", seed=0, count=2, timeout=123,
+                        model_id="model-v1", harness_version="fixture-1", request_limit=24)
+            first = json.loads((root / "0001/result.json").read_bytes())
+            self.assertEqual(first["status"], "passed")
+            self.assertEqual((root / "0001/answer.svg").read_bytes(), good)
+            self.assertFalse((root / "0002/result.json").exists())
+            self.assertFalse((root / "result.json").exists())
+            self.assertIsNotNone(initial[0], "configuration must be readable before the first execute()")
+            manifest = json.loads(manifest_path.read_bytes())
+            self.assertEqual((manifest["planned"], manifest["completed"]), (2, 1))
+            self.assertEqual(manifest["argv"], ["fixture"])
+            self.assertEqual(manifest["limits"]["sandbox"]["worker_seconds"], 123)
+            self.assertEqual(manifest["limits"]["declared_harness"]["requests"], 24)
+            self.assertEqual(manifest["model_id"], "model-v1")
+            self.assertEqual(manifest["harness_version"], "fixture-1")
+            self.assertRegex(manifest["runner_sha256"], "^[0-9a-f]{64}$")
+            self.assertRegex(manifest["verifier_sha256"], "^[0-9a-f]{64}$")
+            self.assertEqual(manifest["items"][0]["input_sha256"], first["input_sha256"])
+            self.assertEqual(manifest["items"][0]["answer_sha256"], sha256(good).hexdigest())
+            self.assertEqual(manifest["items"][0]["image_id"], image)
+            self.assertEqual(manifest_path.stat().st_mode & 0o777, 0o600)
+            initial_manifest = initial[0]
+            self.assertEqual(initial_manifest["items"], [])
+            self.assertEqual(initial_manifest["completed"], 0)
+            self.assertEqual({k: v for k, v in manifest.items() if k not in ("items", "completed")},
+                             {k: v for k, v in initial_manifest.items() if k not in ("items", "completed")})
+
+    def test_interruption_during_index_update_keeps_last_good_snapshot(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "run"
+            manifest_path = root / "manifest.json"
+            good = solve(make_instance("pf01", 0))
+            replace = os.replace
+
+            def interrupted(src, dest):
+                if dest == manifest_path and manifest_path.exists():
+                    raise KeyboardInterrupt
+                replace(src, dest)
+
+            with (patch.object(cli, "execute", return_value=SandboxResult(answer=good)),
+                  patch.object(cli.os, "replace", side_effect=interrupted), self.assertRaises(KeyboardInterrupt)):
+                cli.run(["fixture"], root, image="local", task="pf01", seed=0)
+            manifest = json.loads(manifest_path.read_bytes())
+            self.assertEqual((manifest["planned"], manifest["completed"], manifest["items"]), (1, 0, []))
+            # The committed per-attempt result is authoritative even if the next index update was interrupted.
+            item = json.loads((root / "0001/result.json").read_bytes())
+            self.assertEqual((item["status"], item["answer_sha256"]), ("passed", sha256(good).hexdigest()))
+            self.assertFalse((root / "result.json").exists())
+            self.assertEqual(list(root.glob(".manifest.json.*")), [])
+
+    def test_pairs_cli_uses_even_seed_and_completes_both_arms(self):
+        with (TemporaryDirectory() as temp,
+              patch.object(cli, "execute", return_value=SandboxResult(answer=b"<svg/>")),
+              patch.object(cli, "randbits", return_value=11)):
+            root = Path(temp)
+            for name, seed_args, expected_start in (("explicit", ["--seed", "8"], 8), ("automatic", [], 22)):
+                with self.subTest(name=name):
+                    folder = root / name
+                    self.assertEqual(cli.main(["run", "--task", "pf02-window", "--pairs", "2", *seed_args,
+                                               "--image", "local", "--output", str(folder), "--", "fixture"]), 1)
+                    manifest = json.loads((folder / "manifest.json").read_bytes())
+                    summary = json.loads((folder / "result.json").read_bytes())
+                    self.assertEqual(manifest["pair_count"], 2)
+                    self.assertEqual(summary["pair_count"], 2)
+                    self.assertEqual((manifest["planned"], manifest["completed"]), (4, 4))
+                    self.assertEqual([r["seed"] for r in summary["items"]], list(range(expected_start, expected_start + 4)))
+
+    def test_invalid_pairs_rejected_before_staging_or_execution(self):
+        with TemporaryDirectory() as temp, patch.object(cli, "execute") as execute:
+            root = Path(temp) / "run"
+            options = (
+                {"task": "pf02-window", "seed": 1, "pairs": 1},
+                {"task": "pf02-window", "seed": 0, "pairs": 0},
+                {"task": "pf02-window", "seed": 0, "pairs": 51},
+                {"task": "pf02", "seed": 0, "pairs": 1},
+                {"task": "pf02-window", "seed": 0, "pairs": 1, "count": 2},
+                {"task": "pf02-window", "seed": cli.MAX_SEED - 1, "pairs": 2},
+            )
+            for kwargs in options:
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    cli.run(["fixture"], root, image="local", **kwargs)
+                self.assertFalse(root.exists())
+            execute.assert_not_called()

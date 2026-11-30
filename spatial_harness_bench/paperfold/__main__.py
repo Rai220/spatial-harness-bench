@@ -11,9 +11,10 @@ from math import isfinite
 from pathlib import Path
 from secrets import randbits
 from stat import S_ISREG
+from tempfile import NamedTemporaryFile
 
 from .geometry import validate_template
-from .model import SUPPORTED_TASKS, TASKS, Instance
+from .model import SUPPORTED_TASKS, TASKS, WINDOW_TASK, Instance
 from .preview import assembled_svg
 from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
@@ -28,12 +29,16 @@ RESULT_SCHEMA = 2
 BUDGET_POLICY = "strict_stop_no_artifact_credit"
 
 
-def _verifier_fingerprint() -> str:
+def _source_fingerprint(*names: str) -> str:
     digest = sha256()
-    for name in ("geometry.py", "model.py", "svg.py", "task.py", "template.py", "verifier.py"):
+    for name in names:
         digest.update(name.encode("ascii") + b"\0")
         digest.update(sha256(Path(__file__).with_name(name).read_bytes()).digest())
     return digest.hexdigest()
+
+
+def _verifier_fingerprint() -> str:
+    return _source_fingerprint("geometry.py", "model.py", "svg.py", "task.py", "template.py", "verifier.py")
 
 
 def _read(path: Path, limit: int) -> bytes:
@@ -72,8 +77,25 @@ def _write(path: Path, data: bytes, *, private: bool = False) -> None:
         stream.write(data)
 
 
+def _json_bytes(value: dict) -> bytes:
+    return (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+
 def _json(path: Path, value: dict) -> None:
-    _write(path, (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode(), private=True)
+    _write(path, _json_bytes(value), private=True)
+
+
+def _publish_json(path: Path, value: dict) -> None:
+    """Publish a complete snapshot in an evaluator-owned run directory."""
+    data = _json_bytes(value)
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            os.replace(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 def _directories(public: Path, private: Path) -> tuple[Path, Path]:
@@ -107,12 +129,20 @@ def _id(instance: Instance) -> dict:
             "template": instance.template.id}
 
 
-def run(command: list[str], output: Path, *, image: str, task: str, seed: int, count: int = 1,
+def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
+        count: int | None = None, pairs: int | None = None,
         timeout: float = 180, network: str = "none", native_agent: str | None = None,
         model_id: str | None = None, harness_version: str | None = None, provider_label: str | None = None,
         request_limit: int | None = None, request_limit_exit_code: int | None = None,
         turn_limit: int | None = None, output_token_limit: int | None = None,
         cost_limit_usd: float | None = None) -> dict:
+    if pairs is not None:
+        if count is not None:
+            raise ValueError("specify either count or pairs, not both")
+        if task != WINDOW_TASK or not 1 <= pairs <= MAX_COUNT // 2 or seed % 2:
+            raise ValueError(f"pairs requires task {WINDOW_TASK}, an even seed and 1–{MAX_COUNT // 2} pairs")
+        count = 2 * pairs
+    count = 1 if count is None else count
     check_seed(seed, count)
     if task not in (*SUPPORTED_TASKS, "all") or not command or not image:
         raise ValueError("select a PaperFold task, Docker image, and harness command")
@@ -124,11 +154,14 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int, c
         raise ValueError("declared cost limit must be positive and finite")
     if request_limit_exit_code is not None and (request_limit is None or not 3 <= request_limit_exit_code <= 124):
         raise ValueError("request-limit exit code requires --request-limit and must be in [3, 124]")
+    variants = TASKS if task == "all" else (task,)
     manifest = {
         "schema_version": RESULT_SCHEMA, "task": "paperfold-v0", "case": task, "seed": seed,
-        "count_per_task": count, "argv": command, "native_agent": native_agent, "model_id": model_id,
+        "count_per_task": count, "pair_count": pairs, "planned": len(variants) * count,
+        "completed": 0, "items": [], "argv": list(command), "native_agent": native_agent, "model_id": model_id,
         "harness_version": harness_version, "provider_label": provider_label, "requested_image": image,
-        "network": network, "verifier_sha256": _verifier_fingerprint(), "budget_policy": BUDGET_POLICY,
+        "network": network, "verifier_sha256": _verifier_fingerprint(),
+        "runner_sha256": _source_fingerprint("__main__.py", "sandbox.py"), "budget_policy": BUDGET_POLICY,
         "limits": {
             "sandbox": {"worker_seconds": timeout, "memory": MEMORY_LIMIT, "memory_with_swap": MEMORY_LIMIT,
                         "cpus": CPU_LIMIT, "pids": PID_LIMIT, "max_file_bytes": FILE_LIMIT_BYTES},
@@ -138,8 +171,11 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int, c
         },
     }
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    manifest_path = output / "manifest.json"
+    _publish_json(manifest_path, manifest)
     rows = []
-    for variant in TASKS if task == "all" else (task,):
+    manifest_fields = ("case", "seed", "status", "artifacts", "image_id", "input_sha256", "answer_sha256")
+    for variant in variants:
         for offset in range(count):
             instance = make_instance(variant, seed + offset)
             files = public_files(instance)
@@ -194,24 +230,26 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int, c
                     checks["format_valid"] = False
                 row.update(checks=checks,
                            unassessed={key: row["code"] for key, value in checks.items() if value is None})
-            _json(folder / "result.json", row)
+            _publish_json(folder / "result.json", row)
             rows.append(row)
+            manifest["items"].append({key: row[key] for key in manifest_fields})
+            manifest["completed"] = len(rows)
+            _publish_json(manifest_path, manifest)
     statuses = [r["status"] for r in rows]
     passed, agent_errors = statuses.count("passed"), statuses.count("agent_error")
     technical_errors = statuses.count("technical_error")
     budget_exhausted = statuses.count("budget_exhausted")
     graded = passed + agent_errors + budget_exhausted
     report = {"schema_version": RESULT_SCHEMA, "task": "paperfold-v0", "case": task, "seed": seed,
-              "count_per_task": count, "image": image, "native_agent": native_agent, "timeout_seconds": timeout,
+              "count_per_task": count, "pair_count": pairs, "image": image, "native_agent": native_agent,
+              "timeout_seconds": timeout,
               "total": len(rows), "passed": passed, "agent_errors": agent_errors, "budget_exhausted": budget_exhausted,
               "technical_errors": technical_errors, "score": passed if graded else None, "max_score": graded,
               "pass_rate_graded": passed / graded if graded else None, "pass_rate_planned": passed / len(rows),
               "manifest": "manifest.json", "items": rows}
     if provider_label is not None:
         report["provider_label"] = provider_label
-    fields = ("case", "seed", "artifacts", "image_id", "input_sha256", "answer_sha256")
-    _json(output / "manifest.json", manifest | {"items": [{k: row[k] for k in fields} for row in rows]})
-    _json(output / "result.json", report)
+    _publish_json(output / "result.json", report)
     return report
 
 
@@ -240,7 +278,9 @@ def main(argv: list[str] | None = None) -> int:
     batch.add_argument("--task", choices=(*SUPPORTED_TASKS, "all"), required=True,
                        help="'all' runs the calibrated V0 tasks (pf01 and pf02); pf02-window is opt-in")
     batch.add_argument("--seed", type=int)
-    batch.add_argument("--count", type=int, default=1)
+    size = batch.add_mutually_exclusive_group()
+    size.add_argument("--count", type=int, help="number of consecutive cases (default: 1)")
+    size.add_argument("--pairs", type=int, help="complete pf02-window even/odd pairs; requires an even seed")
     batch.add_argument("--image", required=True)
     batch.add_argument("--network", default="none")
     batch.add_argument("--timeout", type=float, default=180)
@@ -286,8 +326,11 @@ def main(argv: list[str] | None = None) -> int:
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not command:
             parser.error("provide the harness command after --")
-        seed = args.seed if args.seed is not None else randbits(62)
+        seed = args.seed
+        if seed is None:
+            seed = randbits(61) << 1 if args.pairs is not None else randbits(62)
         report = run(command, args.output, image=args.image, task=args.task, seed=seed, count=args.count,
+                     pairs=args.pairs,
                      timeout=args.timeout, network=args.network, native_agent=args.native_agent,
                      model_id=args.model_id, harness_version=args.harness_version, provider_label=args.provider_label,
                      request_limit=args.request_limit, request_limit_exit_code=args.request_limit_exit_code,

@@ -70,7 +70,7 @@ Only wall time and container resource limits are enforced directly by this runne
 
 Each attempt has a versioned `result.json` with per-rule checks and per-state observations (including the permitted visibility interval). `native_terminal.json`, when observed, contains normalized status and allowlisted raw reason fields, not the entire provider event. This evidence and native metrics are collected independently of the retained log prefix; missing measurements are not interpreted as zero. Worker duration includes the attached CLI, not Docker setup. Tool and answer-revision counts reflect observed events, not all shell actions.
 
-The private run `manifest.json` records exact harness arguments, declared model/harness version (`--model-id`, `--harness-version`), optional `--provider-label`, resources and stop policy, actual Docker image ID, verifier fingerprint and input/answer hashes. **Never pass a credential in harness arguments**: the manifest records them verbatim. Keep credentials on the trusted side of the provider gateway.
+The private run `manifest.json` is written **before the first attempt**. It records exact harness arguments, declared model/harness version (`--model-id`, `--harness-version`), optional `--provider-label`, resources and stop policy. `verifier_sha256` fingerprints the geometry, generator and submission verifier; `runner_sha256` fingerprints this CLI and the sandbox, including stop classification and aggregation. The configuration does not change. After publishing each per-attempt `result.json` the runner atomically updates the manifest's completed count and index (actual image ID, input/answer hashes and status). If interrupted between these two operations, the per-attempt result is authoritative and the index may lag by one. The aggregate `result.json` is only published at the end; absence does not mean the recorded attempts were lost. There is no implicit resume. **Never pass a credential in harness arguments**: the manifest records them verbatim. Keep credentials on the trusted side of the provider gateway.
 
 ## Verification evidence
 
@@ -119,11 +119,31 @@ Public pair starts are 0, 2, 8, 12 and 20 (the partner is the next seed);
 both markers cover all four target rotations. The audit adds 100 fixed
 offline pairs (starts 1000–1198, step 2).
 
+Use `run --task pf02-window --pairs N` to run both members of each
+consecutive pair in one series. `--pairs` and `--count` are mutually
+exclusive. A provided seed must be even; an omitted seed is chosen even
+automatically. Example (trusted prebuilt CLI image, with credentials kept
+outside the worker if it needs a provider):
+
+```bash
+uv run python -m spatial_harness_bench.paperfold run --task pf02-window \
+  --seed 1000 --pairs 2 --image <local-harness-image> --output ./window-pairs \
+  -- <harness> <file-agent-flags>
+```
+
 The window task uses task/instance schema 2, with
 `anchor_window: [xmin, ymin, xmax, ymax]` for B's open pose. Legacy PF01/PF02
 keep their V1 inputs and can still be benchmarked separately. In a future
 calibration use whole pairs on undisclosed seeds and report both per-case
 success and **both members passed**; a visible-target-only shortcut can look
 competent on unpaired cases and still never pass a whole pair.
+
+For a saved paired-calibration launcher summary (not a single standalone
+`run` result), regenerate the Markdown report without running models:
+`python scripts/paperfold_window_report.py path/to/summary.json`.
+Use `--output path/to/new-report.md` to write a new file. The report keeps
+official scores separate from geometrically correct retained artifacts and
+automatically lists timeouts with a correct SVG; it does not infer why the
+session stopped responding.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

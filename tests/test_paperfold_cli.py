@@ -319,3 +319,24 @@ class PaperFoldCLITests(TestCase):
                 top = next(p for p in spec["panels"] if p["id"] == "top")
                 tips.append([(-y) for _, y in top["polygon_U"][2:]])
             self.assertEqual(tips[1], [d + 1 for d in tips[0]])
+
+    def test_area_pairs_share_template_but_change_the_closed_target(self):
+        with TemporaryDirectory() as temp, patch.object(cli, "randbits", return_value=615):
+            root = Path(temp) / "area"
+            inputs = []
+
+            def execute(**payload):
+                inputs.append(payload["files"])
+                return SandboxResult(agent_error="fixture has no submission", error_code="missing_artifact")
+
+            with patch.object(cli, "execute", side_effect=execute):
+                self.assertEqual(cli.main(["run", "--task", "pf02-area", "--pairs", "1", "--image", "fixture",
+                                           "--output", str(root), "--", "fixture"]), 1)
+            manifest = json.loads((root / "manifest.json").read_bytes())
+            self.assertEqual((manifest["seed"], manifest["pair_count"], manifest["completed"]), (1230, 1, 2))
+            self.assertEqual(inputs[0]["template.svg"], inputs[1]["template.svg"])
+            specs = [json.loads(bundle["task.json"]) for bundle in inputs]
+            self.assertEqual([s["schema_version"] for s in specs], [5, 5])
+            self.assertEqual(specs[0]["panels"], specs[1]["panels"])
+            self.assertEqual([s["requirements"][2]["origin_visible_fraction_range"] for s in specs],
+                             [[0.18, 0.22], [0.78, 0.82]])

@@ -276,11 +276,11 @@ def main(argv: list[str] | None = None) -> int:
 
     batch = commands.add_parser("run", help="evaluate a file-capable harness in fresh containers")
     batch.add_argument("--task", choices=(*SUPPORTED_TASKS, "all"), required=True,
-                       help="'all' runs the calibrated V0 tasks (pf01 and pf02); window, edge and band variants are opt-in")
+                       help="'all' runs the calibrated V0 tasks (pf01 and pf02); experimental variants are opt-in")
     batch.add_argument("--seed", type=int)
     size = batch.add_mutually_exclusive_group()
     size.add_argument("--count", type=int, help="number of consecutive cases (default: 1)")
-    size.add_argument("--pairs", type=int, help="complete pf02-window, pf02-edge or pf02-band even/odd pairs; requires an even seed")
+    size.add_argument("--pairs", type=int, help="complete even/odd pairs; requires a paired task and an even seed")
     batch.add_argument("--image", required=True)
     batch.add_argument("--network", default="none")
     batch.add_argument("--timeout", type=float, default=180)

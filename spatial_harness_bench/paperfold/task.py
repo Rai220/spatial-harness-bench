@@ -13,6 +13,8 @@ from dataclasses import asdict
 from hashlib import sha256
 
 from .model import (
+    AREA_SCHEMA_VERSION,
+    AREA_TASK,
     BAND_SCHEMA_VERSION,
     BAND_TASK,
     EDGE_SCHEMA_VERSION,
@@ -27,10 +29,13 @@ from .model import (
 )
 from .svg import MAX_SVG_BYTES, PALETTES
 from .template import (
+    AREA_TEMPLATE_ID,
     EDGE_TEMPLATE_ID,
     ENVELOPE_V1,
     Bounds,
     Point,
+    area_depths,
+    area_template,
     edge_depths,
     edge_template,
 )
@@ -38,12 +43,16 @@ from .template import (
 PUBLIC_SEEDS = {"pf01": (0, 1, 10, 11, 13), "pf02": (0, 2, 5, 6, 7)}
 OFFLINE_SEEDS = range(1000, 1100)
 ORIENTATIONS = (((2, 0), (0, 2)), ((0, 2), (-2, 0)), ((-2, 0), (0, -2)), ((0, -2), (2, 0)))
-_SLANTED_TASKS = (EDGE_TASK, BAND_TASK)
+_FRACTION_TASKS = (BAND_TASK, AREA_TASK)
+_SLANTED_TASKS = (EDGE_TASK, *_FRACTION_TASKS)
 _WINDOW_TASKS = (WINDOW_TASK, *_SLANTED_TASKS)
 _EDGE_WINDOW: Bounds = (33, 38, 67, 47)
 _BAND_FRACTION = (0.45, 0.55)
+_AREA_FRACTIONS = ((0.18, 0.22), (0.78, 0.82))
 _WINDOW_PROFILE = (("mark-a", "closed", True), ("mark-a", "open", False),
                    ("mark-b", "closed", None), ("mark-b", "open", True))
+_FRACTION_PROFILE = (("mark-a", "closed", True), ("mark-a", "open", False),
+                     ("mark-b", "closed", True), ("mark-b", "open", True))
 _PROFILES = {
     "pf01": (("mark-a", "closed", True),),
     "pf02": (("mark-a", "closed", True), ("mark-a", "open", False),
@@ -51,8 +60,8 @@ _PROFILES = {
     # None means either visibility outcome is permitted and carries no pose.
     WINDOW_TASK: _WINDOW_PROFILE,
     EDGE_TASK: _WINDOW_PROFILE,
-    BAND_TASK: (("mark-a", "closed", True), ("mark-a", "open", False),
-                ("mark-b", "closed", True), ("mark-b", "open", True)),
+    BAND_TASK: _FRACTION_PROFILE,
+    AREA_TASK: _FRACTION_PROFILE,
 }
 
 
@@ -124,7 +133,25 @@ def _band_instance(seed: int) -> Instance:
     ), template=edge_template(mid - signed_half, mid + signed_half))
 
 
+def _area_instance(seed: int) -> Instance:
+    # A pair shares its surveyed geometry and poses; only its required
+    # closed visibility fraction changes between even and odd seeds.
+    sample = sha256(f"paperfold-v5:{AREA_TASK}:{seed // 2}".encode("ascii")).digest()
+    mid = (44, 45, 46)[sample[7] % 3]
+    signed_half = (24 + sample[8] % 4) * (1 if sample[9] % 2 == 0 else -1)
+    anchor = (_sample(sample, 3, 38, 46), _sample(sample, 5, 10, 16))
+    x_axis, y_axis = ORIENTATIONS[sample[2] % 4]
+    return Instance(AREA_TASK, seed, (
+        _visible("mark-a", "closed", anchor, sample[1] % 4),
+        Requirement("mark-a", "open", False),
+        Requirement("mark-b", "closed", True, origin_visible_fraction_range=_AREA_FRACTIONS[seed % 2]),
+        Requirement("mark-b", "open", True, x_axis=x_axis, y_axis=y_axis, anchor_window=_EDGE_WINDOW),
+    ), template=area_template(mid - signed_half, mid + signed_half))
+
+
 def _schema_version(task: str) -> int:
+    if task == AREA_TASK:
+        return AREA_SCHEMA_VERSION
     if task == BAND_TASK:
         return BAND_SCHEMA_VERSION
     if task == EDGE_TASK:
@@ -144,6 +171,8 @@ def make_instance(task: str, seed: int) -> Instance:
         return _edge_instance(seed)
     if task == BAND_TASK:
         return _band_instance(seed)
+    if task == AREA_TASK:
+        return _area_instance(seed)
     sample = sha256(f"paperfold-v1:{task}:{seed}".encode("ascii")).digest()
     if task == "pf01":
         # Every 1-mm tile lies within 2.5 mm of the anchor in each axis.
@@ -268,7 +297,7 @@ def _prompt(spec: dict) -> str:
                      "boundary. Only the origin center is constrained by the window. The other tile centers and all "
                      "tile edges may lie outside it. There is no outside tolerance for the window.")
     position_target = "An exact anchor" if has_window else "Anchor"
-    visibility_prefix = "Default visibility rule: " if spec["task"] == BAND_TASK else ""
+    visibility_prefix = "Default visibility rule: " if spec["task"] in _FRACTION_TASKS else ""
     lines.extend((
         f"{position_target} and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
         f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.",
@@ -321,16 +350,22 @@ def public_files(instance: Instance) -> dict[str, bytes]:
     return {"template.svg": _template_svg(spec), "task.json": _json(spec), "prompt.txt": _prompt(spec).encode()}
 
 
+def _template_id(task: str) -> str:
+    if task == AREA_TASK:
+        return AREA_TEMPLATE_ID
+    return EDGE_TEMPLATE_ID if task in _SLANTED_TASKS else ENVELOPE_V1.id
+
+
 def instance_json(instance: Instance) -> bytes:
     """Serialize the private instance with the task-specific requirement schema."""
     slanted = instance.task in _SLANTED_TASKS
-    expected_template = EDGE_TEMPLATE_ID if slanted else ENVELOPE_V1.id
     if instance.tolerances != Tolerances() or (not slanted and instance.template != ENVELOPE_V1):
-        raise ValueError(f"private wire format supports {expected_template} with fixed tolerances")
+        raise ValueError(f"private wire format supports {_template_id(instance.task)} with fixed tolerances")
     spec = {"schema_version": _schema_version(instance.task), "template_version": instance.template.id,
             "task": instance.task, "seed": instance.seed, "requirements": _requirements(instance)}
     if slanted:
-        spec["top_tip_depths"] = edge_depths(instance.template)
+        depths = area_depths if instance.task == AREA_TASK else edge_depths
+        spec["top_tip_depths"] = depths(instance.template)
     payload = _json(spec)
     load_instance(payload)  # Refuse to emit unrepresentable evaluator-only counterfactuals.
     return payload
@@ -376,7 +411,7 @@ def load_instance(data: bytes) -> Instance:
             header_keys.add("top_tip_depths")
         if (spec.keys() != header_keys
             or type(spec["schema_version"]) is not int
-            or spec["template_version"] != (EDGE_TEMPLATE_ID if slanted else ENVELOPE_V1.id)
+            or spec["template_version"] != _template_id(task)
             or spec["schema_version"] != _schema_version(task)
             or not _seed_ok(spec["seed"])
         ):
@@ -386,14 +421,15 @@ def load_instance(data: bytes) -> Instance:
             depths = spec["top_tip_depths"]
             if not isinstance(depths, list) or len(depths) != 2 or any(type(depth) is not int for depth in depths):
                 raise ValueError("invalid private top tip depths")
-            template = edge_template(*depths)
+            build = area_template if task == AREA_TASK else edge_template
+            template = build(*depths)
         profile = _PROFILES[task]
         if not isinstance(spec["requirements"], list) or len(profile) != len(spec["requirements"]):
             raise ValueError("invalid private instance requirements")
         requirements = []
         for wire, (marker, state, visible) in zip(spec["requirements"], profile, strict=True):
             has_window = task in _WINDOW_TASKS and (marker, state) == ("mark-b", "open")
-            has_band = task == BAND_TASK and (marker, state) == ("mark-b", "closed")
+            has_band = task in _FRACTION_TASKS and (marker, state) == ("mark-b", "closed")
             keys = {"marker", "state", "visible"}
             if has_band:
                 keys.add("origin_visible_fraction_range")
@@ -405,7 +441,8 @@ def load_instance(data: bytes) -> Instance:
                 raise ValueError("invalid private instance requirement")
             if has_band:
                 band = _point(wire["origin_visible_fraction_range"], 0, 1)
-                if band != _BAND_FRACTION:
+                expected = _AREA_FRACTIONS[spec["seed"] % 2] if task == AREA_TASK else _BAND_FRACTION
+                if band != expected:
                     raise ValueError("invalid private origin visibility band")
                 requirements.append(Requirement(marker, state, True, origin_visible_fraction_range=band))
                 continue

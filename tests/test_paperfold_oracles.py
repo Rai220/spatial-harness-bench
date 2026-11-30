@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 from spatial_harness_bench.paperfold.geometry import area, intersection, validate_template, visible_fraction
 from spatial_harness_bench.paperfold.model import Instance, Requirement
 from spatial_harness_bench.paperfold.svg import Rect
-from spatial_harness_bench.paperfold.template import Affine, FoldState, Panel, Pose, Template, edge_depths, edge_template
+from spatial_harness_bench.paperfold.template import Affine, FoldState, Panel, Pose, Template, area_depths, area_template, edge_depths, edge_template
 from spatial_harness_bench.paperfold.verifier import evaluate, verify
 
 
@@ -165,6 +165,20 @@ class TestPaperfoldOracles(unittest.TestCase):
                         self.assertEqual(closed.polygon[-2:], ((15, left), (85, right)))
                         self.assertEqual(opened.polygon[-2:], ((15, -left), (85, -right)))
                         self.assertEqual(edge_depths(template), (left, right))
+
+    def test_area_template_retains_narrow_steep_tip(self):
+        for center in (44, 45, 46):
+            for half in (24, 25, 26, 27):
+                for sign in (-1, 1):
+                    left, right = center - sign * half, center + sign * half
+                    with self.subTest(left=left, right=right):
+                        template = area_template(left, right)
+                        validate_template(template)
+                        closed = template.surfaces("closed")[-1]
+                        opened = template.surfaces("open")[-1]
+                        self.assertEqual(closed.polygon[-2:], ((22, left), (78, right)))
+                        self.assertEqual(opened.polygon[-2:], ((22, -left), (78, -right)))
+                        self.assertEqual(area_depths(template), (left, right))
 
     def test_template_material_panels_have_expected_areas_and_no_interior_overlap(self):
         instance, _, _ = read_fixture("pf01")

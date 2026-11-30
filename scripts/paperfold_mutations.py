@@ -52,6 +52,11 @@ MUTATIONS = {
         "projection.polygon(panel.polygon), False)",
         "test_fixed_envelope_surface_projection_and_side",
     ),
+    "widen_steep_area_tip": (
+        "template.py", "polygon=((5, 0), (95, 0), (78, -left_depth), (22, -right_depth))",
+        "polygon=((5, 0), (95, 0), (85, -left_depth), (15, -right_depth))",
+        "test_area_template_retains_narrow_steep_tip",
+    ),
     "flatten_slanted_edge": (
         "template.py", "polygon=((5, 0), (95, 0), (85, -left_depth), (15, -right_depth))",
         "polygon=((5, 0), (95, 0), (85, -(left_depth+right_depth)/2), (15, -(left_depth+right_depth)/2))",

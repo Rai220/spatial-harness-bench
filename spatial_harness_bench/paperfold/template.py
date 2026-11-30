@@ -150,3 +150,28 @@ def edge_depths(template: Template) -> tuple[int, int]:
     if type(left) is not int or type(right) is not int or template != edge_template(left, right):
         raise ValueError("not a supported PaperFold edge template")
     return left, right
+
+
+AREA_TEMPLATE_ID = "envelope-area-v1"
+
+
+def area_template(left_depth: int, right_depth: int) -> Template:
+    """Steeper closing edge, ordered by closed-view tip x=22,78."""
+    if (type(left_depth) is not int or type(right_depth) is not int
+            or left_depth + right_depth not in (88, 90, 92)
+            or abs(right_depth - left_depth) not in (48, 50, 52, 54)):
+        raise ValueError("invalid PaperFold area depths")
+    # The narrower free tip makes the slope steep enough for a corner
+    # to be clipped at the assigned 20% and 80% visibility targets.
+    top = replace(PANELS[-1], polygon=((5, 0), (95, 0), (78, -left_depth), (22, -right_depth)))
+    return replace(ENVELOPE_V1, id=AREA_TEMPLATE_ID, panels=PANELS[:-1] + (top,), print_bounds=EDGE_PRINT_BOUNDS)
+
+
+def area_depths(template: Template) -> tuple[int, int]:
+    """Extract depths only from a supported area template."""
+    if template.id != AREA_TEMPLATE_ID or not template.panels or len(template.panels[-1].polygon) != 4:
+        raise ValueError("not a supported PaperFold area template")
+    left, right = (-point[1] for point in template.panels[-1].polygon[2:])
+    if type(left) is not int or type(right) is not int or template != area_template(left, right):
+        raise ValueError("not a supported PaperFold area template")
+    return left, right

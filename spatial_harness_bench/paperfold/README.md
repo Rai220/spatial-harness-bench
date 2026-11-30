@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge` and `pf02-band` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band` and `pf02-area` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge and two PF02-band mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band and one PF02-area mutation in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -218,6 +218,34 @@ central symmetry. It remains an idealized single-occluder task.
 uv run python -m spatial_harness_bench.paperfold.band_audit --output ./band-audit.json
 uv run python -m spatial_harness_bench.paperfold run --task pf02-band \
   --seed 0 --pairs 1 --image <local-harness-image> --output ./band-pair \
+  -- <harness> <file-agent-flags>
+```
+
+## Optional variant: PF02-area
+
+PF02-area keeps the same print-layer and origin-only contract as PF02-band,
+but the surveyed flap is steeper (task/instance schema 5). The two members
+of each even/odd seed pair share the sheet, edge, center window and
+orientation goals exactly. The only changed target is B's closed origin
+visibility: **18–22%** in the even case and **78–82%** in the odd case,
+endpoints inclusive. The other two B tiles are still constrained by the
+ordinary open-view conditions, not by the closed fractional band.
+
+The edge clips a corner at these targets. Centering the tile on the edge
+gives 50%; the simpler linear offset from 50% also misses the target
+intervals, even allowing independent tile width and height tolerances.
+The five public pairs start at 0, 2, 4, 8 and 14; the reproducible audit
+includes 100 additional pairs.
+
+An analytic triangle-area solver passes, but the benchmark does **not**
+force explicit area computation: for the current slope range and nominal
+tiles, a tuned offset of ±0.35 times tile height from the surveyed edge
+also passes. This is a separate baseline, not the naive linear rule.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold.area_audit --output ./area-audit.json
+uv run python -m spatial_harness_bench.paperfold run --task pf02-area \
+  --seed 0 --pairs 1 --image <local-harness-image> --output ./area-pair \
   -- <harness> <file-agent-flags>
 ```
 

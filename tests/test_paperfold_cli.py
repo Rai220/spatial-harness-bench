@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import os
 import subprocess
@@ -85,7 +86,7 @@ class PaperFoldCLITests(TestCase):
                 SandboxResult(answer=good, stdout=b"done", returncode=0, worker_seconds=0.25,
                               native_metrics={"reported_tokens": {"output_tokens": 8}}),
                 SandboxResult(answer=b"<svg/>", returncode=0),
-                SandboxResult(answer=incomplete, stdout=b"partial", technical_error="deadline", error_code="timeout"),
+                SandboxResult(answer=incomplete, stdout=b"partial", technical_error="daemon unavailable", error_code="docker"),
                 SandboxResult(agent_error="not submitted", error_code="missing_artifact"),
             ]
             with patch.object(cli, "execute", side_effect=outcomes) as sandbox:
@@ -95,14 +96,14 @@ class PaperFoldCLITests(TestCase):
             self.assertEqual([row["status"] for row in report["items"]],
                              ["passed", "agent_error", "technical_error", "agent_error"])
             accepted = report["items"][0]
-            self.assertEqual(accepted["schema_version"], 1)
+            self.assertEqual(accepted["schema_version"], 2)
             self.assertEqual(accepted["worker_seconds"], 0.25)
             self.assertEqual(accepted["native_metrics"], {"reported_tokens": {"output_tokens": 8}})
             timed = report["items"][2]
             self.assertIsNone(timed["native_metrics"])
             self.assertIsNone(timed["score"])
             self.assertIsNone(timed["checks"]["geometry_valid"])
-            self.assertEqual(timed["unassessed"]["geometry_valid"], "timeout")
+            self.assertEqual(timed["unassessed"]["geometry_valid"], "docker")
             self.assertFalse(report["items"][3]["checks"]["format_valid"])
             self.assertTrue(timed["offline_artifact_diagnostic"]["verdict"]["passed"])
             self.assertEqual((root / "run/0003/answer.svg").read_bytes(), incomplete)
@@ -110,3 +111,47 @@ class PaperFoldCLITests(TestCase):
                 self.assertEqual(set(call.kwargs["files"]), PUBLIC)
                 self.assertEqual(call.kwargs["network"], "none")
                 self.assertNotIn(b"instance.json", call.kwargs["files"]["prompt.txt"])
+
+    def test_budget_stops_are_graded_and_never_credit_a_partial_artifact(self):
+        reasons = ["timeout", "oom", "output_limit", "turn_limit", "request_limit", "cost_limit",
+                   "timeout", "timeout", "timeout"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "run"
+            good = solve(make_instance("pf01", 0))
+            image = "sha256:" + 64 * "a"
+            written = solve(make_instance("pf01", 1))
+            terminal = {"event_type": "turn.failed", "normalized_reason": "output_limit",
+                        "reported_error_code": "max_tokens"}
+            outcomes = [SandboxResult(answer=good, image_id=image, returncode=0)]
+            for reason in reasons:
+                outcomes.append(SandboxResult(budget_reason=reason, answer=written if reason == "timeout" else None,
+                                              native_terminal=terminal if reason == "output_limit" else None))
+            with patch.object(cli, "execute", side_effect=outcomes):
+                report = cli.run(["fixture", "--ordinary-flag"], root, image="image:tag", task="pf01", seed=0,
+                                 count=10, timeout=12, model_id="example-model", native_agent="codex",
+                                 harness_version="1.2", provider_label="OpenRouter",
+                                 request_limit=24, request_limit_exit_code=79)
+            self.assertEqual((report["total"], report["passed"], report["score"], report["max_score"]), (10, 1, 1, 10))
+            self.assertEqual((report["pass_rate_planned"], report["pass_rate_graded"]), (0.1, 0.1))
+            self.assertEqual((report["budget_exhausted"], report["agent_errors"], report["technical_errors"]), (9, 0, 0))
+            self.assertEqual([row["budget_reason"] for row in report["items"][1:]], reasons)
+            timed = report["items"][1]
+            self.assertEqual(timed["score"], 0)
+            self.assertTrue(all(value is None for value in timed["checks"].values()))
+            self.assertTrue(timed["offline_artifact_diagnostic"]["verdict"]["passed"])
+            self.assertEqual(timed["answer_sha256"], sha256(written).hexdigest())
+            self.assertEqual(json.loads((root / "0004/native_terminal.json").read_bytes()), terminal)
+
+            manifest = json.loads((root / "manifest.json").read_bytes())
+            self.assertEqual(manifest["argv"], ["fixture", "--ordinary-flag"])
+            self.assertEqual(manifest["model_id"], "example-model")
+            self.assertEqual(manifest["harness_version"], "1.2")
+            self.assertEqual(manifest["provider_label"], "OpenRouter")
+            self.assertEqual(manifest["budget_policy"], "strict_stop_no_artifact_credit")
+            self.assertRegex(manifest["verifier_sha256"], "^[0-9a-f]{64}$")
+            self.assertEqual(manifest["limits"]["sandbox"]["worker_seconds"], 12)
+            self.assertEqual(manifest["limits"]["declared_harness"]["requests"], 24)
+            self.assertEqual(manifest["items"][0]["image_id"], image)
+            self.assertEqual(manifest["items"][0]["input_sha256"]["task.json"],
+                             sha256((root / "0001/task.json").read_bytes()).hexdigest())
+            self.assertEqual(manifest["items"][0]["answer_sha256"], sha256(good).hexdigest())

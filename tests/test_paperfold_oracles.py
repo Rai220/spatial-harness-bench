@@ -178,6 +178,22 @@ class TestPaperfoldOracles(unittest.TestCase):
         for order in (masks, masks[::-1]):
             self.assertAlmostEqual(visible_fraction(rectangle(tile), tuple(map(rectangle, order)), frame), 0.2)
 
+    def test_analytic_visibility_for_diagonal_masks(self):
+        frame = (0, 0, 1, 1)
+        square = ((0, 0), (1, 0), (1, 1), (0, 1))
+        descending = ((0, 0), (1, 0), (0, 1))
+        ascending = ((0, 0), (1, 0), (1, 1))
+        corner = ((0, 0), (0.2, 0), (0, 0.1))
+        controls = (
+            ((descending,), 0.5),  # half the unit square
+            ((descending, ascending), 0.25),  # both halves share the triangle of base 1 and height 1/2
+            ((corner,), 0.99),  # a right triangle of area (0.2 * 0.1) / 2 = 1/100
+        )
+        for masks, visible in controls:
+            with self.subTest(masks=masks):
+                self.assertAlmostEqual(visible_fraction(square, masks, frame), visible, places=12)
+                self.assertAlmostEqual(visible_fraction(square, masks[::-1], frame), visible, places=12)
+
     def test_visibility_oracle_with_frame_contacts_and_overlapping_masks(self):
         tile = (0, 0, 10, 10)
         controls = (

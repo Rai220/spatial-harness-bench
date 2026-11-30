@@ -19,6 +19,12 @@ NATIVE_AGENTS = ("codex", "claude-code")
 _LOG_LIMIT = 64 * 1024
 _EVENT_LIMIT = 1024 * 1024
 _CONTROL_TIMEOUT = 20
+MEMORY_LIMIT = "1g"
+CPU_LIMIT = 2
+PID_LIMIT = 256
+FILE_LIMIT_BYTES = 64 * 1024**2
+_NATIVE_BUDGETS = {"output_limit", "turn_limit", "cost_limit"}
+_CLAUDE_BUDGET_SUBTYPES = {"error_max_turns": "turn_limit", "error_max_budget_usd": "cost_limit"}
 _OUTPUT_LIMITS = ("length", "max_tokens", "max_output_tokens", "output_limit")
 _USAGE_KEYS = ("input_tokens", "output_tokens", "reasoning_output_tokens", "cached_input_tokens",
                "cache_write_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
@@ -36,6 +42,9 @@ class SandboxResult:
     error_code: str | None = None
     native_metrics: dict | None = None
     worker_seconds: float | None = None
+    budget_reason: str | None = None
+    native_terminal: dict | None = None
+    image_id: str | None = None
 
 
 def _counters(raw, keys: tuple[str, ...]) -> dict[str, int]:
@@ -53,7 +62,9 @@ class _NativeEvents:
         self.discard = False
         self.completed = False
         self.error: str | None = None
-        self.claude_stop = None
+        self.claude_stop: str | None = None
+        self.claude_stop_evidence: dict = {}
+        self.terminal: dict | None = None
         self.reported: dict = {}
         self.tool_events = 0
         self.answer_revision_events = 0
@@ -108,9 +119,13 @@ class _NativeEvents:
                 reason = error.get("code") if isinstance(error, dict) else None
                 self.error = "output_limit" if reason in _OUTPUT_LIMITS else "provider_error"
                 self.completed = False
+                self.terminal = {"event_type": kind, "normalized_reason": self.error}
+                if reason in _OUTPUT_LIMITS:
+                    self.terminal["reported_error_code"] = reason
             elif kind == "turn.completed":
                 self.error = None
                 self.completed = True
+                self.terminal = {"event_type": kind, "normalized_reason": "completed"}
                 self._usage(event)
             elif kind == "item.completed" and isinstance(item := event.get("item"), dict):
                 if item.get("type") in ("command_execution", "mcp_tool_call", "web_search"):
@@ -135,19 +150,30 @@ class _NativeEvents:
             error = event.get("error")
             self.claude_stop = ("output_limit" if stop in _OUTPUT_LIMITS or error in _OUTPUT_LIMITS
                                 else "provider_error" if error else None)
+            self.claude_stop_evidence = {}
+            if stop in _OUTPUT_LIMITS:
+                self.claude_stop_evidence["reported_stop_reason"] = stop
+            if error in _OUTPUT_LIMITS:
+                self.claude_stop_evidence["reported_error_code"] = error
         elif kind == "result":
             self._usage(event)
             self.reported.update(_counters(event, ("duration_ms", "duration_api_ms", "num_turns")))
             subtype = event.get("subtype")
-            if event.get("is_error") is True or (isinstance(subtype, str) and subtype.startswith("error_")):
-                self.error = self.claude_stop or (
-                    "harness_execution" if subtype in ("error_max_turns", "error_max_budget_usd")
-                    else "provider_error"
-                )
-                self.completed = False
-            elif subtype == "success" or event.get("is_error") is False:
+            is_error = event.get("is_error")
+            known_budget = _CLAUDE_BUDGET_SUBTYPES.get(subtype) if isinstance(subtype, str) else None
+            if is_error is True or (isinstance(subtype, str) and subtype.startswith("error_")):
+                self.error = known_budget or self.claude_stop or "provider_error"
+            elif subtype == "success" or is_error is False:
                 self.error = self.claude_stop
-                self.completed = self.error is None
+            else:
+                return
+            self.completed = self.error is None
+            self.terminal = {"event_type": "result", "normalized_reason": self.error or "completed",
+                             **self.claude_stop_evidence}
+            if type(is_error) is bool:
+                self.terminal["is_error"] = is_error
+            if known_budget or subtype in ("success", "error_during_execution", "error_max_structured_output_retries"):
+                self.terminal["subtype"] = subtype
 
 
 @dataclass(frozen=True)
@@ -159,6 +185,7 @@ class _DockerResult:
     native_code: str | None = None
     native_metrics: dict | None = None
     worker_seconds: float | None = None
+    native_terminal: dict | None = None
 
 
 def _docker(*args: str, stdin: bytes = b"", timeout: float = _CONTROL_TIMEOUT,
@@ -201,15 +228,16 @@ def _docker(*args: str, stdin: bytes = b"", timeout: float = _CONTROL_TIMEOUT,
                 proc.kill()
                 raise
     code = None
-    metrics = None
+    metrics = terminal = None
     if events:
         if returncode is not None:
             for stream in events:
                 stream.finish()
             code = events[0].error or (None if events[0].completed else events[1].error)
+        terminal = events[0].terminal if (events[0].completed or events[0].error) else events[1].terminal
         metrics = events[0].metrics() or events[1].metrics() or None
     return _DockerResult(returncode, bytes(streams[0]), bytes(streams[1]), truncated, code, metrics,
-                         round(monotonic() - started, 3))
+                         round(monotonic() - started, 3), terminal)
 
 
 class _TransportError(RuntimeError):
@@ -278,7 +306,8 @@ def _technical(result: SandboxResult, message: str, code: str) -> SandboxResult:
 
 
 def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout: float,
-            network: str = "none", native_agent: str | None = None) -> SandboxResult:
+            network: str = "none", native_agent: str | None = None,
+            request_limit_exit_code: int | None = None) -> SandboxResult:
     """Run an evaluator-supplied image with /task reserved for the three public inputs.
 
     The deadline bounds the attached worker; Docker control/cleanup operations
@@ -292,6 +321,8 @@ def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout:
         raise ValueError("use 'none' or a dedicated internal Docker bridge")
     if native_agent is not None and native_agent not in NATIVE_AGENTS:
         raise ValueError("unknown native agent profile")
+    if request_limit_exit_code is not None and not 3 <= request_limit_exit_code <= 124:
+        raise ValueError("request-limit exit code must be in [3, 124]")
     if set(files) != set(PUBLIC_FILES) or not all(isinstance(data, bytes) for data in files.values()):
         raise ValueError("inputs must be bytes for template.svg, task.json, and prompt.txt only")
 
@@ -310,13 +341,18 @@ def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout:
             "create", "--pull=never", "--name", container, "--workdir", "/task",
             "--interactive", "--user", "65532:65532", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--network", network,
-            "--memory", "1g", "--memory-swap", "1g", "--cpus", "2", "--pids-limit", "256",
-            "--ulimit", "fsize=67108864:67108864", "--log-driver", "none", "--no-healthcheck",
+            "--memory", MEMORY_LIMIT, "--memory-swap", MEMORY_LIMIT, "--cpus", str(CPU_LIMIT),
+            "--pids-limit", str(PID_LIMIT), "--ulimit", f"fsize={FILE_LIMIT_BYTES}:{FILE_LIMIT_BYTES}",
+            "--log-driver", "none", "--no-healthcheck",
             "--env", "HOME=/tmp", "--entrypoint", command[0], image, *command[1:],
         ), "create container")
         mounts = _required(_docker("inspect", "--format", "{{json .Mounts}}", container), "inspect mounts")
         if mounts.strip() != b"[]":
             raise _TransportError("harness images with declared volumes are not allowed")
+        image_id = _required(_docker("inspect", "--format", "{{.Image}}", container), "inspect image").strip()
+        if not re.fullmatch(rb"sha256:[0-9a-f]{64}", image_id):
+            raise _TransportError("Docker did not report a valid image ID")
+        result = replace(result, image_id=image_id.decode("ascii"))
         _required(_docker("cp", "-", f"{container}:/", stdin=_input_archive(files)), "stage public inputs")
         try:
             attached = _docker("start", "-ai", container, stdin=files["prompt.txt"],
@@ -325,10 +361,9 @@ def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout:
             result = _technical(result, f"attach container: {exc}", "docker")
             attached = _DockerResult(None)
         result = replace(result, stdout=attached.stdout, stderr=attached.stderr, logs_truncated=attached.truncated,
-                         native_metrics=attached.native_metrics, worker_seconds=attached.worker_seconds)
+                         native_metrics=attached.native_metrics, worker_seconds=attached.worker_seconds,
+                         native_terminal=attached.native_terminal)
         if attached.returncode is None:
-            if not result.technical_error:
-                result = _technical(result, "harness exceeded its deadline", "timeout")
             try:
                 _docker("kill", container)
             except OSError:
@@ -340,12 +375,17 @@ def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout:
             raise _TransportError(f"container did not run normally: {state['Error'] or state['Status']}")
         if attached.returncode is not None:
             result = replace(result, returncode=state["ExitCode"])
-        if state["OOMKilled"]:
-            result = _technical(result, "harness ran out of sandbox memory", "oom")
-        elif not result.technical_error:
+        if not result.technical_error:
             code = attached.native_code
-            if code == "output_limit" and result.returncode in (0, 1) and attached.returncode in (0, 1):
-                result = replace(result, agent_error="native agent exhausted its output token budget", error_code=code)
+            if state["OOMKilled"]:
+                result = replace(result, budget_reason="oom")
+            elif attached.returncode is None:
+                result = replace(result, budget_reason="timeout")
+            elif (request_limit_exit_code is not None
+                  and result.returncode == attached.returncode == request_limit_exit_code):
+                result = replace(result, budget_reason="request_limit")
+            elif code in _NATIVE_BUDGETS:
+                result = replace(result, budget_reason=code)
             elif code:
                 result = _technical(result, "native agent reported a terminal failure", code)
             elif result.returncode != 0 or attached.returncode != 0:
@@ -361,10 +401,10 @@ def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout:
             try:
                 answer = _answer(container)
                 result = replace(result, answer=answer)
-                if answer is None and not (result.technical_error or result.agent_error):
+                if answer is None and not (result.technical_error or result.agent_error or result.budget_reason):
                     result = replace(result, agent_error="agent did not submit answer.svg", error_code="missing_artifact")
             except _ArtifactError as exc:
-                if not (result.technical_error or result.agent_error):
+                if not (result.technical_error or result.agent_error or result.budget_reason):
                     result = replace(result, agent_error=str(exc), error_code="invalid_artifact")
             except (OSError, _TransportError) as exc:
                 result = _technical(result, str(exc), "docker")

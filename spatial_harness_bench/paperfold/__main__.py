@@ -6,6 +6,7 @@ import argparse
 import errno
 import json
 import os
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from secrets import randbits
@@ -14,7 +15,7 @@ from stat import S_ISREG
 from .geometry import validate_template
 from .model import TASKS, Instance
 from .preview import assembled_svg
-from .sandbox import execute
+from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
 from .template import ENVELOPE_V1
 from .verifier import CHECKS, format_failure, verify
@@ -23,6 +24,16 @@ MAX_COUNT = 100
 MAX_SEED = (1 << 63) - 1
 MAX_ANSWER = 16 * 1024
 MAX_INSTANCE = 64 * 1024
+RESULT_SCHEMA = 2
+BUDGET_POLICY = "strict_stop_no_artifact_credit"
+
+
+def _verifier_fingerprint() -> str:
+    digest = sha256()
+    for name in ("geometry.py", "model.py", "svg.py", "task.py", "template.py", "verifier.py"):
+        digest.update(name.encode("ascii") + b"\0")
+        digest.update(sha256(Path(__file__).with_name(name).read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def _read(path: Path, limit: int) -> bytes:
@@ -92,17 +103,40 @@ def generate(task: str, seed: int, public: Path, private: Path) -> None:
 
 
 def _id(instance: Instance) -> dict:
-    return {"schema_version": 1, "task": "paperfold-v0", "case": instance.task, "seed": instance.seed,
+    return {"schema_version": RESULT_SCHEMA, "task": "paperfold-v0", "case": instance.task, "seed": instance.seed,
             "template": instance.template.id}
 
 
 def run(command: list[str], output: Path, *, image: str, task: str, seed: int, count: int = 1,
-        timeout: float = 180, network: str = "none", native_agent: str | None = None) -> dict:
+        timeout: float = 180, network: str = "none", native_agent: str | None = None,
+        model_id: str | None = None, harness_version: str | None = None, provider_label: str | None = None,
+        request_limit: int | None = None, request_limit_exit_code: int | None = None,
+        turn_limit: int | None = None, output_token_limit: int | None = None,
+        cost_limit_usd: float | None = None) -> dict:
     check_seed(seed, count)
     if task not in (*TASKS, "all") or not command or not image:
         raise ValueError("select a PaperFold task, Docker image, and harness command")
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
+    if any(value is not None and value < 1 for value in (request_limit, turn_limit, output_token_limit)):
+        raise ValueError("declared count limits must be positive")
+    if cost_limit_usd is not None and (not isfinite(cost_limit_usd) or cost_limit_usd <= 0):
+        raise ValueError("declared cost limit must be positive and finite")
+    if request_limit_exit_code is not None and (request_limit is None or not 3 <= request_limit_exit_code <= 124):
+        raise ValueError("request-limit exit code requires --request-limit and must be in [3, 124]")
+    manifest = {
+        "schema_version": RESULT_SCHEMA, "task": "paperfold-v0", "case": task, "seed": seed,
+        "count_per_task": count, "argv": command, "native_agent": native_agent, "model_id": model_id,
+        "harness_version": harness_version, "provider_label": provider_label, "requested_image": image,
+        "network": network, "verifier_sha256": _verifier_fingerprint(), "budget_policy": BUDGET_POLICY,
+        "limits": {
+            "sandbox": {"worker_seconds": timeout, "memory": MEMORY_LIMIT, "memory_with_swap": MEMORY_LIMIT,
+                        "cpus": CPU_LIMIT, "pids": PID_LIMIT, "max_file_bytes": FILE_LIMIT_BYTES},
+            "declared_harness": {"requests": request_limit, "turns": turn_limit,
+                                 "output_tokens": output_token_limit, "cost_usd": cost_limit_usd,
+                                 "request_limit_exit_code": request_limit_exit_code},
+        },
+    }
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     rows = []
     for variant in TASKS if task == "all" else (task,):
@@ -115,32 +149,45 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int, c
             for filename, content in files.items():
                 _write(folder / filename, content, private=True)
             _write(folder / "instance.json", instance_json(instance), private=True)
-            row = {**_id(instance), "artifacts": name, "score": None, "max_score": 1}
+            row = {**_id(instance), "artifacts": name, "score": None, "max_score": 1, "image_id": None,
+                   "input_sha256": {filename: sha256(content).hexdigest() for filename, content in files.items()},
+                   "answer_sha256": None}
             try:
                 answer = execute(image=image, command=command, files=files, timeout=timeout,
-                                 network=network, native_agent=native_agent)
+                                 network=network, native_agent=native_agent,
+                                 request_limit_exit_code=request_limit_exit_code)
             except (OSError, ValueError) as exc:
                 row.update(status="technical_error", code="harness_config", detail=str(exc))
             else:
                 row.update(returncode=answer.returncode, logs_truncated=answer.logs_truncated,
-                           worker_seconds=answer.worker_seconds, native_metrics=answer.native_metrics)
+                           worker_seconds=answer.worker_seconds, native_metrics=answer.native_metrics,
+                           image_id=answer.image_id)
+                if answer.native_terminal is not None:
+                    _json(folder / "native_terminal.json", answer.native_terminal)
+                    row["native_terminal"] = "native_terminal.json"
+                if answer.answer is not None:
+                    row["answer_sha256"] = sha256(answer.answer).hexdigest()
                 for filename, content in (("stdout.log", answer.stdout), ("stderr.log", answer.stderr),
                                           ("answer.svg", answer.answer)):
                     if content is not None:
                         _write(folder / filename, content, private=True)
-                if answer.technical_error:
+                if answer.budget_reason:
+                    row.update(status="budget_exhausted", score=0, code="budget_exhausted",
+                               budget_reason=answer.budget_reason)
+                    if answer.technical_error:
+                        row["post_stop_technical_detail"] = answer.technical_error
+                elif answer.technical_error:
                     row.update(status="technical_error", code=answer.error_code or "harness_execution",
                                detail=answer.technical_error)
-                    if answer.answer is not None:
-                        row["offline_artifact_diagnostic"] = {
-                            "not_a_score_override": True,
-                            "verdict": verify(instance, answer.answer).as_dict(),
-                        }
                 elif answer.agent_error:
                     row.update(status="agent_error", score=0, code=answer.error_code or "invalid_artifact",
                                detail=answer.agent_error)
                 else:
                     row.update(verify(instance, answer.answer).as_dict())
+                if (answer.budget_reason or answer.technical_error) and answer.answer is not None:
+                    row["offline_artifact_diagnostic"] = {
+                        "not_a_score_override": True, "verdict": verify(instance, answer.answer).as_dict(),
+                    }
             if "checks" not in row:
                 checks: dict[str, bool | None] = dict.fromkeys(CHECKS)
                 if row["code"] in ("missing_artifact", "invalid_artifact"):
@@ -152,12 +199,18 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int, c
     statuses = [r["status"] for r in rows]
     passed, agent_errors = statuses.count("passed"), statuses.count("agent_error")
     technical_errors = statuses.count("technical_error")
-    graded = passed + agent_errors
-    report = {"schema_version": 1, "task": "paperfold-v0", "case": task, "seed": seed, "count_per_task": count,
-              "image": image, "native_agent": native_agent, "timeout_seconds": timeout,
-              "total": len(rows), "passed": passed, "agent_errors": agent_errors,
-              "technical_errors": technical_errors, "score": passed if graded else None,
-              "max_score": graded, "items": rows}
+    budget_exhausted = statuses.count("budget_exhausted")
+    graded = passed + agent_errors + budget_exhausted
+    report = {"schema_version": RESULT_SCHEMA, "task": "paperfold-v0", "case": task, "seed": seed,
+              "count_per_task": count, "image": image, "native_agent": native_agent, "timeout_seconds": timeout,
+              "total": len(rows), "passed": passed, "agent_errors": agent_errors, "budget_exhausted": budget_exhausted,
+              "technical_errors": technical_errors, "score": passed if graded else None, "max_score": graded,
+              "pass_rate_graded": passed / graded if graded else None, "pass_rate_planned": passed / len(rows),
+              "manifest": "manifest.json", "items": rows}
+    if provider_label is not None:
+        report["provider_label"] = provider_label
+    fields = ("case", "seed", "artifacts", "image_id", "input_sha256", "answer_sha256")
+    _json(output / "manifest.json", manifest | {"items": [{k: row[k] for k in fields} for row in rows]})
     _json(output / "result.json", report)
     return report
 
@@ -191,6 +244,14 @@ def main(argv: list[str] | None = None) -> int:
     batch.add_argument("--network", default="none")
     batch.add_argument("--timeout", type=float, default=180)
     batch.add_argument("--native-agent", choices=("codex", "claude-code"))
+    batch.add_argument("--model-id", help="declarative model ID for the manifest")
+    batch.add_argument("--harness-version", help="declarative harness version for the manifest")
+    batch.add_argument("--provider-label", help="public provider label, not an endpoint")
+    batch.add_argument("--request-limit", type=int, help="request cap enforced externally; recorded in the manifest")
+    batch.add_argument("--request-limit-exit-code", type=int, help="trusted wrapper's exit code for its request cap")
+    batch.add_argument("--turn-limit", type=int, help="declared harness cap; configure separately in the CLI")
+    batch.add_argument("--output-token-limit", type=int, help="declared model cap; configure separately in the harness")
+    batch.add_argument("--cost-limit-usd", type=float, help="declared cost cap; configure separately in the harness")
     batch.add_argument("--output", type=Path, required=True)
     batch.add_argument("command", nargs=argparse.REMAINDER)
 
@@ -226,12 +287,16 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("provide the harness command after --")
         seed = args.seed if args.seed is not None else randbits(62)
         report = run(command, args.output, image=args.image, task=args.task, seed=seed, count=args.count,
-                     timeout=args.timeout, network=args.network, native_agent=args.native_agent)
+                     timeout=args.timeout, network=args.network, native_agent=args.native_agent,
+                     model_id=args.model_id, harness_version=args.harness_version, provider_label=args.provider_label,
+                     request_limit=args.request_limit, request_limit_exit_code=args.request_limit_exit_code,
+                     turn_limit=args.turn_limit, output_token_limit=args.output_token_limit,
+                     cost_limit_usd=args.cost_limit_usd)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"{exc}\n")
-    print(f"{report['passed']}/{report['max_score']} passed, "
-          f"{report['technical_errors']} technical errors, {report['total']} planned.")
-    return 2 if report["technical_errors"] else int(bool(report["agent_errors"]))
+    print(f"{report['passed']}/{report['total']} planned passed ({report['max_score']} graded), "
+          f"{report['budget_exhausted']} budget stops, {report['technical_errors']} technical errors.")
+    return 2 if report["technical_errors"] else int(bool(report["agent_errors"] or report["budget_exhausted"]))
 
 
 if __name__ == "__main__":

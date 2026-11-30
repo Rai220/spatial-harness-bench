@@ -11,6 +11,7 @@ from spatial_harness_bench.paperfold import sandbox
 
 FILES = {"template.svg": b"<svg/>", "task.json": b'{"id": "fixture"}', "prompt.txt": b"submit answer.svg"}
 ANSWER = b"<svg>draft</svg>"
+IMAGE_ID = b"sha256:" + 64 * b"a"
 RUN = dict(image="fixture:local", command=["/bin/sh", "-c", "fixture"], files=FILES, timeout=2)
 
 
@@ -47,7 +48,8 @@ class _DockerFixture:
         elif verb == "network":
             return sandbox._DockerResult(0, self.network)
         elif verb == "inspect":
-            data = self.mounts if "Mounts" in args[2] else json.dumps(self.state).encode()
+            data = {"{{json .Mounts}}": self.mounts, "{{.Image}}": IMAGE_ID,
+                    "{{json .State}}": json.dumps(self.state).encode()}[args[2]]
             return sandbox._DockerResult(0, data)
         elif verb == "cp" and args[1] != "-":
             return self.output
@@ -69,14 +71,15 @@ class SandboxTest(unittest.TestCase):
         self.assertIsNone(result.agent_error)
         self.assertEqual((result.stdout, result.stderr), (b"live stdout", b"live stderr"))
         self.assertEqual(result.returncode, 0)
-        self.assertEqual([args[0] for args, _ in fixture.calls], ["create", "inspect", "cp", "start", "inspect", "cp", "rm"])
+        self.assertEqual([args[0] for args, _ in fixture.calls], ["create", "inspect", "inspect", "cp", "start", "inspect", "cp", "rm"])
         create = fixture.calls[0][0]
         for forbidden in ("--privileged", "--volume", "-v", "--mount"):
             self.assertNotIn(forbidden, create)
         for option, value in (("--network", "none"), ("--user", "65532:65532"),
                               ("--cap-drop", "ALL"), ("--log-driver", "none")):
             self.assertEqual(create[create.index(option) + 1], value)
-        staged, options = fixture.calls[2]
+        self.assertEqual(result.image_id, IMAGE_ID.decode())
+        staged, options = fixture.calls[3]
         self.assertEqual(staged[1:], ("-", f"{fixture.name}:/"))
         with tarfile.open(fileobj=io.BytesIO(options["stdin"]), mode="r:") as archive:
             self.assertEqual(set(archive.getnames()), {"task", *(f"task/{name}" for name in FILES)})
@@ -85,8 +88,8 @@ class SandboxTest(unittest.TestCase):
                 member = archive.getmember(f"task/{name}")
                 self.assertEqual((member.mode, member.uid), (0o444, 0))
                 self.assertEqual(archive.extractfile(member).read(), data)
-        self.assertEqual(fixture.calls[3][1]["stdin"], FILES["prompt.txt"])
-        self.assertEqual(fixture.calls[5][0], ("cp", f"{fixture.name}:/task/answer.svg", "-"))
+        self.assertEqual(fixture.calls[4][1]["stdin"], FILES["prompt.txt"])
+        self.assertEqual(fixture.calls[6][0], ("cp", f"{fixture.name}:/task/answer.svg", "-"))
 
     def test_extra_private_input_is_rejected_before_any_docker_operation(self):
         fixture = _DockerFixture()
@@ -139,12 +142,12 @@ class SandboxTest(unittest.TestCase):
             with self.subTest(status=status):
                 fixture = _DockerFixture(attached_code=None, status=status)
                 result = fixture.run()
-                self.assertEqual(result.error_code, "timeout")
-                self.assertIsNotNone(result.technical_error)
+                self.assertEqual(result.budget_reason, "timeout" if status == "exited" else None)
+                self.assertEqual(result.error_code, None if status == "exited" else "docker")
                 self.assertIsNone(result.returncode)
                 self.assertEqual(result.answer, ANSWER if status == "exited" else None)
                 verbs = [args[0] for args, _ in fixture.calls]
-                self.assertEqual(verbs[4:], ["kill", "inspect"] + (["cp"] if status == "exited" else []) + ["rm"])
+                self.assertEqual(verbs[5:], ["kill", "inspect"] + (["cp"] if status == "exited" else []) + ["rm"])
 
     def test_attach_io_error_still_collects_from_stopped_container(self):
         fake = _DockerFixture()
@@ -164,7 +167,9 @@ class SandboxTest(unittest.TestCase):
         for oom, expected in ((False, "harness_execution"), (True, "oom")):
             with self.subTest(oom=oom):
                 result = _DockerFixture(oom=oom, attached_code=1, exit_code=1).run()
-                self.assertEqual(result.error_code, expected)
+                reason = result.budget_reason if oom else result.error_code
+                self.assertEqual(reason, expected)
+                self.assertIs(oom, result.technical_error is None)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.answer, ANSWER)
                 self.assertIsNone(result.agent_error)
@@ -208,6 +213,51 @@ class SandboxTest(unittest.TestCase):
                     self.assertIsNotNone(result.technical_error)
                     self.assertEqual(result.answer, ANSWER)
                     self.assertEqual(result.native_metrics, metrics)
+                    self.assertEqual(result.native_terminal, attached.native_terminal)
+                    terminal_summary = result.native_terminal or {}
+                    self.assertEqual(terminal_summary["event_type"], event["type"])
+                    self.assertEqual(terminal_summary["normalized_reason"], "provider_error")
+                    self.assertNotIn("errors", terminal_summary)
+                    self.assertNotIn("error", terminal_summary)
+
+    def test_native_budget_reasons_are_kept_separate_from_provider_errors(self):
+        cases = (
+            ("claude-code", [{"type": "result", "subtype": "error_max_turns", "is_error": True}], "turn_limit"),
+            ("claude-code", [{"type": "result", "subtype": "error_max_budget_usd"}], "cost_limit"),
+            ("claude-code", [{"type": "assistant", "message": {"stop_reason": "max_tokens"}},
+                             {"type": "result", "subtype": "error_during_execution",
+                              "is_error": True}], "output_limit"),
+            ("codex", [{"type": "turn.failed", "error": {"code": "output_limit"}}], "output_limit"),
+        )
+        for native, events, reason in cases:
+            with self.subTest(native=native, reason=reason):
+                stream = sandbox._NativeEvents(native)
+                stream.feed(b"".join(json.dumps(event).encode() + b"\n" for event in events))
+                self.assertEqual(stream.error, reason)
+                assert stream.terminal is not None
+                self.assertEqual(stream.terminal["normalized_reason"], reason)
+                fake = _DockerFixture(attached_code=1, exit_code=1)
+
+                def docker(*args, **kwargs):
+                    if args[0] == "start":
+                        return sandbox._DockerResult(1, native_code=stream.error, native_terminal=stream.terminal)
+                    return fake(*args, **kwargs)
+
+                with patch.object(sandbox, "_docker", docker):
+                    result = sandbox.execute(**RUN, native_agent=native)
+                self.assertEqual(result.budget_reason, reason)
+                self.assertEqual(result.answer, ANSWER)
+                self.assertIsNone(result.technical_error)
+
+    def test_request_cap_requires_explicit_matching_harness_exit(self):
+        matches = _DockerFixture(attached_code=79, exit_code=79)
+        result = matches.run(request_limit_exit_code=79)
+        self.assertEqual(result.budget_reason, "request_limit")
+        self.assertIsNone(result.technical_error)
+        self.assertEqual(_DockerFixture(attached_code=79, exit_code=79).run().error_code, "harness_execution")
+        result = _DockerFixture(attached_code=1, exit_code=79).run(request_limit_exit_code=79)
+        self.assertIsNone(result.budget_reason)
+        self.assertEqual(result.error_code, "harness_execution")
 
     def test_native_metrics_count_only_explicit_events_and_reported_totals(self):
         codex = sandbox._NativeEvents("codex")
@@ -261,5 +311,5 @@ class SandboxDockerTest(unittest.TestCase):
 
     def test_real_deadline_preserves_stopped_container_answer(self):
         result = self.run_shell("printf partial >answer.svg; sleep 60", timeout=2)
-        self.assertEqual((result.answer, result.error_code), (b"partial", "timeout"))
-        self.assertIsNotNone(result.technical_error)
+        self.assertEqual((result.answer, result.budget_reason), (b"partial", "timeout"))
+        self.assertIsNone(result.technical_error)

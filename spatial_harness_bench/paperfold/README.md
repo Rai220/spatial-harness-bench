@@ -52,20 +52,38 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for both mechanics and consecutive seeds. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Timeouts and control failures are ungraded, but available safe artifacts are collected after the worker stops, with a labeled offline diagnostic where possible. Exit codes: `0` success, `1` graded agent error, `2` technical/input error.
+Use `--task all` for both mechanics and consecutive seeds. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
-Each attempt has a versioned `result.json` with status, score, per-rule checks and per-state observations (including the permitted visibility interval). Worker duration includes the attached CLI, not Docker setup. Optional native metrics are collected independently of the retained log prefix. Tool and answer-revision event counts are observations, not full counts of all shell-side actions; a missing count does not mean zero. A model output-budget stop is a graded failure; transport failures and timeouts are separate and ungraded.
+### Budget and diagnostics
+
+Result schema 2 distinguishes three non-success outcomes:
+
+| Outcome | Score | Examples |
+|---|---:|---|
+| `budget_exhausted` | 0 | Evaluator wall-clock cap, confirmed container OOM, native output/turn/cost cap, trusted wrapper request cap |
+| `agent_error` | 0 | Missing answer, invalid SVG, incorrect geometry or visibility |
+| `technical_error` | null | Provider failure, failed Docker control operation, or other unclassified harness failure |
+
+The budget policy is **strict stop**: a stopped attempt gets zero even if it already wrote a correct answer. A safe saved SVG can be rechecked under `offline_artifact_diagnostic`; the result never changes the attempt's score. Main geometry checks stay null on budget stops. The report includes graded and planned denominators/rates (`max_score`, `total`, `pass_rate_graded`, `pass_rate_planned`) as well as separate stop counts. Report the planned rate together with infrastructure failures; an all-infrastructure-failure series has no graded rate. Schema-1 smoke results are historical and are not rewritten.
+
+Only wall time and container resource limits are enforced directly by this runner. `--turn-limit`, `--output-token-limit`, `--cost-limit-usd` and `--request-limit` record externally enforced caps; also configure them in the CLI/provider or relay. For requests, provide `--request-limit N --request-limit-exit-code CODE` and use a trusted wrapper that exits with that unused code (3–124) **only** when its own meter exhausts the cap. An HTTP 429 alone is not proof of request exhaustion.
+
+Each attempt has a versioned `result.json` with per-rule checks and per-state observations (including the permitted visibility interval). `native_terminal.json`, when observed, contains normalized status and allowlisted raw reason fields, not the entire provider event. This evidence and native metrics are collected independently of the retained log prefix; missing measurements are not interpreted as zero. Worker duration includes the attached CLI, not Docker setup. Tool and answer-revision counts reflect observed events, not all shell actions.
+
+The private run `manifest.json` records exact harness arguments, declared model/harness version (`--model-id`, `--harness-version`), optional `--provider-label`, resources and stop policy, actual Docker image ID, verifier fingerprint and input/answer hashes. **Never pass a credential in harness arguments**: the manifest records them verbatim. Keep credentials on the trusted side of the provider gateway.
 
 ## Verification evidence
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
 - `scripts/paperfold_mutations.py` checks all seven named mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
-- `python -m spatial_harness_bench.paperfold.coverage` reports generator coverage, accepted references, paired counterfactual evidence for PF02, and partial-baseline discrimination. The module, baselines, reference solver and hidden seeds are evaluator tools only.
+- Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
 The public V0 set has five seeds per mechanic: PF01 `0, 1, 10, 11, 13`; PF02 `0, 2, 5, 6, 7`. The reproducible audit uses seeds 1000–1099 for each task. They are not a blind holdout. On this envelope PF02 fixes which flap must carry each marker and only changes the top flap between states; these are design constraints, not claims of broad coverage.
 
-For example, a correct PF02 result has `status: passed` and both visibility checks true. The diagnostic [hand-authored PF02 example](../../tests/fixtures/paperfold/pf02/answer.svg) puts A on the top flap and B on the bottom; the visible fractions are exactly 1 or 0. The closed-only baseline keeps both visibility transitions but moves B's open anchor by 4 mm and gets `wrong_position` despite passing the closed checks.
+For example, a correct PF02 result has `status: passed` and both visibility checks true. The diagnostic [hand-authored PF02 example](../../tests/fixtures/paperfold/pf02/answer.svg) puts A on the top flap and B on the bottom; the visible fractions are exactly 1 or 0. The deliberately corrupted `open_position_counterexample` keeps both visibility transitions but moves B's open anchor by 4 mm and gets `wrong_position` despite passing the closed checks. It is not a closed-only solver.
+
+The independent `fixed_roles_visible_targets_only` baseline accepts **105/105** generated PF02 cases using only public visible targets and fixed flap transforms, without computing occlusion or reading hidden requirements. PF02 checks one SVG layer in two states, but a pass in this generator is evidence of coordinate/orientation transfer, not evidence that the solver computed occlusion. Failure of the deliberately lower-first occlusion-blind example does not contradict that result.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

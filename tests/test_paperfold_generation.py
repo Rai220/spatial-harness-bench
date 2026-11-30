@@ -6,10 +6,13 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from spatial_harness_bench.paperfold.baselines import answer, closed_requirements, open_witness
-from spatial_harness_bench.paperfold.coverage import coverage_report
+from spatial_harness_bench.paperfold.baselines import (
+    FIXED_ROLES, closed_requirements, counterexample, fixed_roles_visible_targets_only, open_position_counterexample,
+)
+from spatial_harness_bench.paperfold.coverage import coverage_report, load_fixture_instances
 from spatial_harness_bench.paperfold.reference import solve
 from spatial_harness_bench.paperfold.task import (
     OFFLINE_SEEDS, PUBLIC_SEEDS, instance_json, load_instance, make_instance, public_files,
@@ -23,11 +26,7 @@ FIXTURES = ROOT / "tests" / "fixtures" / "paperfold"
 
 def manual_instances():
     """Read literal target data independently of the generator's seed recipe."""
-    fixtures = {}
-    for task in PUBLIC_SEEDS:
-        raw = json.loads((FIXTURES / task / "task.json").read_bytes())
-        fixtures[task] = load_instance(json.dumps(raw | {"schema_version": 1, "template_version": "envelope-v1"}).encode())
-    return fixtures
+    return load_fixture_instances(FIXTURES)
 
 
 class TestPaperfoldGeneration(unittest.TestCase):
@@ -168,16 +167,53 @@ print(json.dumps(result, sort_keys=True))
                     self.assertEqual(data["counterfactuals"]["position"]["found_cases"], count)
                     self.assertEqual(data["counterfactuals"]["orientation"]["found_cases"], count)
 
-    def test_strategy_matrix_on_handwritten_targets(self):
-        matrix = self.report["diagnostic_baselines"]
-        diagnostics = (
-            ("pf01", "copy_view_coordinates", "wrong_position"),
-            ("pf01", "anchor_only", "wrong_orientation"),
-            ("pf01", "ignore_print_side", "wrong_side"),
-            ("pf02", "ignore_occlusion", "occluded"),
-            ("pf02", "pf02_closed_only", "wrong_position"),
+    def test_fixed_roles_without_visibility_or_reference(self):
+        scores = self.report["generated_baselines"]["pf02"][FIXED_ROLES]
+        self.assertEqual(scores, {"public": {"cases": 5, "passed": 5},
+                                  "offline": {"cases": 100, "passed": 100},
+                                  "total": {"cases": 105, "passed": 105}})
+        for partition in self.report["tasks"]["pf02"].values():
+            for case in partition["items"]:
+                self.assertTrue(case["baselines"][FIXED_ROLES]["passed"])
+                self.assertEqual(case["baselines"][FIXED_ROLES]["codes"], [])
+
+        instance = make_instance("pf02", 6)
+        public = public_files(instance)["task.json"]
+        spec = json.loads(public)
+        minimized = {
+            "task": "pf02",
+            "requirements": [
+                {key: req[key] for key in ("visible", "marker", "anchor", "x_axis", "y_axis")}
+                for req in spec["requirements"] if req["visible"]
+            ] + [{"visible": False}],  # Hidden entries need not even identify a state or marker.
+            "answer": {key: spec["answer"][key]
+                       for key in ("viewBox", "width", "height", "tile_size_mm", "palettes")},
+        }
+        with (patch("spatial_harness_bench.paperfold.baselines.placement", side_effect=AssertionError),
+              patch("spatial_harness_bench.paperfold.baselines.solve", side_effect=AssertionError),
+              patch("spatial_harness_bench.paperfold.baselines.encode_answer", side_effect=AssertionError)):
+            actual = fixed_roles_visible_targets_only(json.dumps(minimized).encode())
+            self.assertEqual(actual, fixed_roles_visible_targets_only(public))
+        self.assertTrue(verify(instance, actual).passed)
+
+    def test_coverage_cli_emits_full_report_using_fixture_data(self):
+        raw = subprocess.check_output(
+            [sys.executable, "-m", "spatial_harness_bench.paperfold.coverage", "--with-fixtures"],
+            cwd=ROOT, timeout=10,
         )
-        for task, strategy, code in diagnostics:
+        self.assertEqual(json.loads(raw), json.loads(json.dumps(self.report)))
+
+    def test_strategies_and_constructed_counterexamples_on_handwritten_targets(self):
+        baselines = self.report["diagnostic_baselines"]
+        constructions = self.report["diagnostic_counterexamples"]
+        diagnostics = (
+            (baselines, "pf01", "copy_view_coordinates", "wrong_position"),
+            (baselines, "pf01", "ignore_print_side", "wrong_side"),
+            (constructions, "pf01", "anchor_without_correct_axes", "wrong_orientation"),
+            (constructions, "pf02", "occlusion_blind_lower_first", "occluded"),
+            (constructions, "pf02", "open_position_counterexample", "wrong_position"),
+        )
+        for matrix, task, strategy, code in diagnostics:
             with self.subTest(task=task, strategy=strategy):
                 case = matrix[task][strategy]
                 self.assertFalse(case["passed"])
@@ -185,19 +221,21 @@ print(json.dumps(result, sort_keys=True))
                 self.assertTrue(case["checks"]["format_valid"])
                 self.assertTrue(case["checks"]["geometry_valid"])
         for task in self.manual:
-            self.assertTrue(matrix[task]["analytical"]["passed"])
+            self.assertTrue(baselines[task]["analytical"]["passed"])
             self.assertTrue(verify(self.manual[task], solve(self.manual[task])).passed)
-        self.assertEqual(matrix["pf01"]["anchor_only"]["codes"], ["wrong_orientation"])
+            self.assertTrue(baselines[task].keys().isdisjoint(constructions[task]))
+        self.assertTrue(baselines["pf02"][FIXED_ROLES]["passed"])
+        self.assertEqual(constructions["pf01"]["anchor_without_correct_axes"]["codes"], ["wrong_orientation"])
 
         instance = self.manual["pf02"]
-        result = verify(instance, answer(instance, "ignore_occlusion"))
+        result = verify(instance, counterexample(instance, "occlusion_blind_lower_first"))
         a = next(o for o in result.observations if o.marker == "mark-a" and o.state == "closed")
         self.assertEqual(a.panel, "bottom")
         self.assertEqual(a.centers["origin"], (38, 35))
         self.assertEqual(a.occluders, ("top",))
         self.assertEqual(set(a.visible_fractions.values()), {0})
 
-        witness = open_witness(instance)
+        witness = open_position_counterexample(instance)
         self.assertTrue(verify(closed_requirements(instance), witness).passed)
         result = verify(instance, witness)
         self.assertEqual(result.codes, ("wrong_position",))

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .template import ENVELOPE_V1, Point, Template
+from .template import Bounds, ENVELOPE_V1, Point, Template
 
-TASKS = ("pf01", "pf02")
+TASKS = ("pf01", "pf02")  # Stable, calibrated V0 suite.
+WINDOW_TASK = "pf02-window"
+SUPPORTED_TASKS = (*TASKS, WINDOW_TASK)
 SCHEMA_VERSION = 1
+WINDOW_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class Requirement:
     anchor: Point | None = None
     x_axis: Point | None = None  # displacement, not absolute position
     y_axis: Point | None = None
+    anchor_window: Bounds | None = None  # Inclusive V bounds, alternative to an exact anchor.
 
 
 @dataclass(frozen=True)

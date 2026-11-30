@@ -155,3 +155,18 @@ class PaperFoldCLITests(TestCase):
             self.assertEqual(manifest["items"][0]["input_sha256"]["task.json"],
                              sha256((root / "0001/task.json").read_bytes()).hexdigest())
             self.assertEqual(manifest["items"][0]["answer_sha256"], sha256(good).hexdigest())
+
+    def test_all_stays_v0_when_window_variant_is_available(self):
+        with TemporaryDirectory() as temp, patch.object(
+            cli, "execute", return_value=SandboxResult(agent_error="not submitted", error_code="missing_artifact")
+        ):
+            root = Path(temp)
+            v0 = cli.run(["fixture"], root / "v0", image="local", task="all", seed=0, count=1)
+            split = cli.run(["fixture"], root / "window", image="local", task="pf02-window", seed=0, count=2)
+            self.assertEqual([(row["case"], row["seed"]) for row in v0["items"]], [("pf01", 0), ("pf02", 0)])
+            self.assertEqual([(row["case"], row["seed"]) for row in split["items"]],
+                             [("pf02-window", 0), ("pf02-window", 1)])
+            spec = json.loads((root / "window" / "0001" / "task.json").read_bytes())
+            self.assertEqual(spec["schema_version"], 2)
+            self.assertEqual(spec["requirements"][-1]["state"], "open")
+            self.assertIn("anchor_window", spec["requirements"][-1])

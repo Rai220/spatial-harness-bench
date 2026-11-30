@@ -139,12 +139,17 @@ def _observe(instance: Instance, requirement: Requirement, tiles: dict[str, Rect
     position_error = None
     axis_errors = {}
     actual_sign = target_sign = None
+    center = centers["origin"]
     if requirement.anchor is not None:
-        center = centers["origin"]
         position_error = _maximum_error(center, requirement.anchor)
+    elif requirement.anchor_window is not None:
+        xmin, ymin, xmax, ymax = requirement.anchor_window
+        x, y = center
+        position_error = max(0.0, xmin - x, x - xmax, ymin - y, y - ymax)
+    if position_error is not None:
         u, v = difference(centers["x-tip"], center), difference(centers["y-tip"], center)
         if requirement.x_axis is None or requirement.y_axis is None:
-            raise ValueError("visible pose has no target axes")
+            raise ValueError("a pose target must have both axes")
         axis_errors = {"x": _maximum_error(u, requirement.x_axis), "y": _maximum_error(v, requirement.y_axis)}
         actual_sign = _sign(cross(u, v))
         target_sign = _sign(cross(requirement.x_axis, requirement.y_axis))
@@ -180,7 +185,10 @@ def evaluate(instance: Instance, markers: Layer) -> Verdict:
         if req.visible:
             record("print_side_correct", seen.print_visible, "wrong_side")
         if seen.position_error is not None:
-            record("position_correct", seen.position_error <= tol.position + COMPARE_EPS, "wrong_position")
+            # Exact point targets have an absolute tolerance; a window is
+            # already the full permitted region, with only roundoff slack.
+            tolerance = 0.0 if req.anchor_window is not None else tol.position
+            record("position_correct", seen.position_error <= tolerance + COMPARE_EPS, "wrong_position")
             record("chirality_correct", seen.chirality != 0 and seen.chirality == seen.target_chirality, "mirrored")
             record("orientation_correct", all(err <= tol.axis + COMPARE_EPS for err in seen.axis_errors.values()),
                    "wrong_orientation")

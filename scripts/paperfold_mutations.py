@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove that selected PaperFold tests reject seven deliberately broken implementations."""
+"""Prove that selected PaperFold tests reject deliberately broken implementations."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("spatial_harness_bench/paperfold")
 UNIT = "test_paperfold_oracles.py"
+WINDOW_UNIT = "test_paperfold_window.py"
 
 MUTATIONS = {
     "camera_no_reflection": (
@@ -58,31 +59,50 @@ MUTATIONS = {
 }
 
 
-def test(root: Path, selector: str) -> subprocess.CompletedProcess:
+WINDOW_MUTATIONS = {
+    "ignore_anchor_window": (
+        "verifier.py", "position_error = max(0.0, xmin - x, x - xmax, ymin - y, y - ymax)",
+        "position_error = 0.0",
+        "test_region_boundary_is_inclusive_without_point_tolerance",
+    ),
+    "ignore_window_closed_b_visibility": (
+        "verifier.py", '        if req.visible:\n            record(f"visibility_',
+        '        if instance.task == "pf02-window" and (req.marker, req.state) == ("mark-b", "closed"):\n'
+        '            continue\n'
+        '        if req.visible:\n'
+        '            record(f"visibility_',
+        "test_literal_pair_rejects_only_closed_visibility_in_both_directions",
+    ),
+}
+
+
+def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
-                           "-s", "tests", "-p", UNIT, "-k", selector],
+                           "-s", "tests", "-p", unit, "-k", selector],
                           cwd=root, env=environment, capture_output=True, text=True, timeout=30)
 
 
 def run() -> dict:
     rows = []
-    for name, (file, old, new, selector) in MUTATIONS.items():
-        baseline = test(ROOT, selector)
+    targets = [(unit, name, mutation) for unit, group in ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS))
+               for name, mutation in group.items()]
+    for unit, name, (file, old, new, selector) in targets:
+        baseline = test(ROOT, unit, selector)
         baseline_evaluated = bool(re.search(r"\bRan [1-9]\d* tests?", baseline.stderr))
         with TemporaryDirectory(prefix="paperfold-mutation-") as temporary:
             sandbox = Path(temporary)
             (sandbox / "tests").mkdir()
             shutil.copytree(ROOT / PACKAGE, sandbox / PACKAGE, ignore=shutil.ignore_patterns("__pycache__"))
             shutil.copy2(ROOT / PACKAGE.parent / "__init__.py", sandbox / PACKAGE.parent / "__init__.py")
-            shutil.copy2(ROOT / "tests" / UNIT, sandbox / "tests" / UNIT)
+            shutil.copy2(ROOT / "tests" / unit, sandbox / "tests" / unit)
             shutil.copytree(ROOT / "tests" / "fixtures" / "paperfold", sandbox / "tests" / "fixtures" / "paperfold")
             path = sandbox / PACKAGE / file
             source = path.read_text()
             if source.count(old) != 1:
                 raise ValueError(f"Mutation target {name} must uniquely match {path.name}")
             path.write_text(source.replace(old, new))
-            changed = test(sandbox, selector)
+            changed = test(sandbox, unit, selector)
         target_assertion_failed = bool(re.search(rf"^FAIL: {re.escape(selector)}\s", changed.stderr, re.MULTILINE))
         rows.append({"mutation": name, "test": selector,
                      "baseline_passed": baseline.returncode == 0 and baseline_evaluated,

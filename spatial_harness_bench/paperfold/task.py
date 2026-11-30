@@ -2,8 +2,8 @@
 
 Only the three files returned by public_files go to the agent. instance_json is
 the private evaluator input; it includes the seed and validated requirements,
-never an answer. Version 1 seed generation uses fixed SHA-256 byte assignments
-and print-safe windows (no interpreter-dependent PRNG or rejection search).
+never an answer. Both generators use fixed SHA-256 byte assignments and safe
+regions (no interpreter-dependent PRNG or rejection search).
 """
 
 from __future__ import annotations
@@ -12,9 +12,17 @@ import json
 from dataclasses import asdict
 from hashlib import sha256
 
-from .model import Instance, Requirement, SCHEMA_VERSION, TASKS, Tolerances
+from .model import (
+    SCHEMA_VERSION,
+    SUPPORTED_TASKS,
+    WINDOW_SCHEMA_VERSION,
+    WINDOW_TASK,
+    Instance,
+    Requirement,
+    Tolerances,
+)
 from .svg import MAX_SVG_BYTES, PALETTES
-from .template import ENVELOPE_V1, Point
+from .template import ENVELOPE_V1, Bounds, Point
 
 PUBLIC_SEEDS = {"pf01": (0, 1, 10, 11, 13), "pf02": (0, 2, 5, 6, 7)}
 OFFLINE_SEEDS = range(1000, 1100)
@@ -23,6 +31,9 @@ _PROFILES = {
     "pf01": (("mark-a", "closed", True),),
     "pf02": (("mark-a", "closed", True), ("mark-a", "open", False),
              ("mark-b", "closed", False), ("mark-b", "open", True)),
+    # None means either visibility outcome is permitted and carries no pose.
+    WINDOW_TASK: (("mark-a", "closed", True), ("mark-a", "open", False),
+                  ("mark-b", "closed", None), ("mark-b", "open", True)),
 }
 
 
@@ -42,12 +53,36 @@ def _seed_ok(seed: object) -> bool:
     return type(seed) is int and 0 <= seed < 2**63
 
 
+def _window_instance(seed: int) -> Instance:
+    # Neighbouring even/odd seeds share all numeric targets. Only the required
+    # closed visibility of B differs. The window straddles the top's folded edge,
+    # while every candidate stays central enough to avoid the side flaps.
+    sample = sha256(f"paperfold-v2:{WINDOW_TASK}:{seed // 2}".encode("ascii")).digest()
+    ax = _sample(sample, 3, 30, 45)
+    ay = _sample(sample, 5, 34, 38)
+    bounds = (_sample(sample, 7, 54, 61), _sample(sample, 9, 32, 36),
+              _sample(sample, 11, 64, 67), _sample(sample, 13, 48, 52))
+    x_axis, y_axis = ORIENTATIONS[sample[2] % 4]
+    return Instance(WINDOW_TASK, seed, (
+        _visible("mark-a", "closed", (ax, ay), sample[1] % 4),
+        Requirement("mark-a", "open", False),
+        Requirement("mark-b", "closed", bool(seed % 2)),
+        Requirement("mark-b", "open", True, x_axis=x_axis, y_axis=y_axis, anchor_window=bounds),
+    ))
+
+
+def _schema_version(task: str) -> int:
+    return WINDOW_SCHEMA_VERSION if task == WINDOW_TASK else SCHEMA_VERSION
+
+
 def make_instance(task: str, seed: int) -> Instance:
-    """Build one V0 instance for a lowercase task ID and nonnegative signed 64-bit seed."""
-    if task not in TASKS:
+    """Build a benchmark case for a lowercase task ID and nonnegative signed 64-bit seed."""
+    if task not in SUPPORTED_TASKS:
         raise ValueError(f"unknown PaperFold task: {task!r}")
     if not _seed_ok(seed):
         raise ValueError("seed must be a nonnegative signed 64-bit integer")
+    if task == WINDOW_TASK:
+        return _window_instance(seed)
     sample = sha256(f"paperfold-v1:{task}:{seed}".encode("ascii")).digest()
     if task == "pf01":
         # Every 1-mm tile lies within 2.5 mm of the anchor in each axis.
@@ -82,7 +117,8 @@ def _json(data: object) -> bytes:
 def _requirements(instance: Instance) -> list[dict]:
     return [
         {"marker": rule.marker, "state": rule.state, "visible": rule.visible}
-        | ({"anchor": rule.anchor, "x_axis": rule.x_axis, "y_axis": rule.y_axis} if rule.visible else {})
+        | {key: value for key, value in (("anchor", rule.anchor), ("anchor_window", rule.anchor_window),
+                                        ("x_axis", rule.x_axis), ("y_axis", rule.y_axis)) if value is not None}
         for rule in instance.requirements
     ]
 
@@ -92,7 +128,7 @@ def _public_spec(instance: Instance) -> dict:
     xmin, ymin, xmax, ymax = template.print_bounds
     return {
         "task": instance.task,
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": _schema_version(instance.task),
         "template_version": template.id,
         "chart": {"units": "mm", "x_positive": "right", "y_positive": "down",
                   "print": "U", "observation": "V"},
@@ -148,13 +184,23 @@ def _prompt(spec: dict) -> str:
     lines.extend(("", "Targets in V (axis vectors are displacements from the origin tile center):"))
     for rule in spec["requirements"]:
         label = f"- {rule['marker']} in {rule['state']}:"
-        if rule["visible"]:
+        if not rule["visible"]:
+            lines.append(f"{label} hidden; no pose target in this state.")
+        elif "anchor_window" in rule:
+            lines.append(f"{label} visible; anchor window (xmin, ymin, xmax, ymax) {_points(rule['anchor_window'])}; "
+                         f"x-tip offset {_points(rule['x_axis'])}; y-tip offset {_points(rule['y_axis'])}.")
+        elif "anchor" in rule:
             lines.append(f"{label} visible; anchor {_points(rule['anchor'])}; "
                          f"x-tip offset {_points(rule['x_axis'])}; y-tip offset {_points(rule['y_axis'])}.")
         else:
-            lines.append(f"{label} hidden; no pose target in this state.")
+            lines.append(f"{label} visible; no pose target in this state.")
+    if spec["task"] == WINDOW_TASK:
+        lines.append("For an anchor window, choose any origin tile center inside the rectangle, including its "
+                     "boundary. Only the origin center is constrained by the window. The other tile centers and all "
+                     "tile edges may lie outside it. There is no outside tolerance for the window.")
+    position_target = "An exact anchor" if spec["task"] == WINDOW_TASK else "Anchor"
     lines.extend((
-        f"Anchor and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
+        f"{position_target} and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
         f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.",
         f"Each visible tile must have at least {spec['visibility']['minimum_visible']:.0%} of its area visible; "
         f"each hidden tile may show at most {spec['visibility']['maximum_hidden']:.0%}. "
@@ -205,10 +251,10 @@ def public_files(instance: Instance) -> dict[str, bytes]:
 
 
 def instance_json(instance: Instance) -> bytes:
-    """Serialize the private instance. V1 permits only the fixed template and tolerances."""
+    """Serialize the private instance with the task-specific requirement schema."""
     if instance.template != ENVELOPE_V1 or instance.tolerances != Tolerances():
         raise ValueError("private wire format supports envelope-v1 with fixed tolerances")
-    payload = _json({"schema_version": SCHEMA_VERSION, "template_version": instance.template.id,
+    payload = _json({"schema_version": _schema_version(instance.task), "template_version": instance.template.id,
                      "task": instance.task, "seed": instance.seed, "requirements": _requirements(instance)})
     load_instance(payload)  # Refuse to emit unrepresentable evaluator-only counterfactuals.
     return payload
@@ -231,16 +277,26 @@ def _point(value: object, low: float, high: float) -> Point:
     return value[0], value[1]
 
 
+def _bounds(value: object) -> Bounds:
+    if not isinstance(value, list) or len(value) != 4:
+        raise ValueError("invalid private anchor window")
+    xmin, ymin = _point(value[:2], 0, ENVELOPE_V1.view_bounds[2])
+    xmax, ymax = _point(value[2:], 0, ENVELOPE_V1.view_bounds[2])
+    if not (xmin < xmax and ymin < ymax <= ENVELOPE_V1.view_bounds[3]):
+        raise ValueError("invalid private anchor window")
+    return xmin, ymin, xmax, ymax
+
+
 def load_instance(data: bytes) -> Instance:
-    """Validate a private instance; reject unknown versions, fields or V0 target profiles."""
+    """Validate a private instance; reject unknown versions, fields or target profiles."""
     try:
         spec = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys)
         if (not isinstance(spec, dict)
             or spec.keys() != {"schema_version", "template_version", "task", "seed", "requirements"}
             or type(spec["schema_version"]) is not int
-            or spec["schema_version"] != SCHEMA_VERSION
             or spec["template_version"] != ENVELOPE_V1.id
-            or spec["task"] not in TASKS
+            or spec["task"] not in SUPPORTED_TASKS
+            or spec["schema_version"] != _schema_version(spec["task"])
             or not _seed_ok(spec["seed"])
         ):
             raise ValueError("invalid private instance header")
@@ -249,18 +305,28 @@ def load_instance(data: bytes) -> Instance:
             raise ValueError("invalid private instance requirements")
         requirements = []
         for wire, (marker, state, visible) in zip(spec["requirements"], profile, strict=True):
-            keys = {"marker", "state", "visible"} | ({"anchor", "x_axis", "y_axis"} if visible else set())
+            has_window = spec["task"] == WINDOW_TASK and (marker, state) == ("mark-b", "open")
+            keys = {"marker", "state", "visible"}
+            if visible is True:
+                keys |= {"x_axis", "y_axis", "anchor_window" if has_window else "anchor"}
             if (not isinstance(wire, dict) or wire.keys() != keys or wire["marker"] != marker
-                or wire["state"] != state or wire["visible"] is not visible):
+                or wire["state"] != state or type(wire["visible"]) is not bool
+                or (visible is not None and wire["visible"] is not visible)):
                 raise ValueError("invalid private instance requirement")
-            if not visible:
-                requirements.append(Requirement(marker, state, False))
+            if visible is not True:
+                requirements.append(Requirement(marker, state, wire["visible"]))
                 continue
-            anchor = _point(wire["anchor"], 0, 100)
-            axes = (_point(wire["x_axis"], -2, 2), _point(wire["y_axis"], -2, 2))
-            if anchor[1] > ENVELOPE_V1.view_bounds[3] or axes not in ORIENTATIONS:
-                raise ValueError("invalid V0 target pose")
-            requirements.append(Requirement(marker, state, True, anchor, *axes))
+            x_axis, y_axis = _point(wire["x_axis"], -2, 2), _point(wire["y_axis"], -2, 2)
+            if (x_axis, y_axis) not in ORIENTATIONS:
+                raise ValueError("invalid target axes")
+            if has_window:
+                requirements.append(Requirement(marker, state, True, x_axis=x_axis, y_axis=y_axis,
+                                                anchor_window=_bounds(wire["anchor_window"])))
+            else:
+                anchor = _point(wire["anchor"], 0, ENVELOPE_V1.view_bounds[2])
+                if anchor[1] > ENVELOPE_V1.view_bounds[3]:
+                    raise ValueError("invalid exact target anchor")
+                requirements.append(Requirement(marker, state, True, anchor, x_axis, y_axis))
     except (UnicodeError, RecursionError) as exc:
         raise ValueError("invalid private instance encoding") from exc
     return Instance(spec["task"], spec["seed"], tuple(requirements))

@@ -13,7 +13,7 @@ from secrets import randbits
 from stat import S_ISREG
 
 from .geometry import validate_template
-from .model import TASKS, Instance
+from .model import SUPPORTED_TASKS, TASKS, Instance
 from .preview import assembled_svg
 from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
@@ -114,7 +114,7 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int, c
         turn_limit: int | None = None, output_token_limit: int | None = None,
         cost_limit_usd: float | None = None) -> dict:
     check_seed(seed, count)
-    if task not in (*TASKS, "all") or not command or not image:
+    if task not in (*SUPPORTED_TASKS, "all") or not command or not image:
         raise ValueError("select a PaperFold task, Docker image, and harness command")
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
@@ -220,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="action", required=True)
 
     gen = commands.add_parser("generate", help="prepare public inputs and private instance")
-    gen.add_argument("--task", choices=TASKS, required=True)
+    gen.add_argument("--task", choices=SUPPORTED_TASKS, required=True)
     gen.add_argument("--seed", type=int, required=True)
     gen.add_argument("--public-dir", type=Path, required=True)
     gen.add_argument("--private-dir", type=Path, required=True)
@@ -237,7 +237,8 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("--output", type=Path, required=True)
 
     batch = commands.add_parser("run", help="evaluate a file-capable harness in fresh containers")
-    batch.add_argument("--task", choices=(*TASKS, "all"), required=True)
+    batch.add_argument("--task", choices=(*SUPPORTED_TASKS, "all"), required=True,
+                       help="'all' runs the calibrated V0 tasks (pf01 and pf02); pf02-window is opt-in")
     batch.add_argument("--seed", type=int)
     batch.add_argument("--count", type=int, default=1)
     batch.add_argument("--image", required=True)

@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for both mechanics and consecutive seeds. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window` task is opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` records exact harness arguments, declared model/
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks all seven named mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations plus two PF02-window mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -85,5 +85,45 @@ The public V0 set has five seeds per mechanic: PF01 `0, 1, 10, 11, 13`; PF02 `0,
 For example, a correct PF02 result has `status: passed` and both visibility checks true. The diagnostic [hand-authored PF02 example](../../tests/fixtures/paperfold/pf02/answer.svg) puts A on the top flap and B on the bottom; the visible fractions are exactly 1 or 0. The deliberately corrupted `open_position_counterexample` keeps both visibility transitions but moves B's open anchor by 4 mm and gets `wrong_position` despite passing the closed checks. It is not a closed-only solver.
 
 The independent `fixed_roles_visible_targets_only` baseline accepts **105/105** generated PF02 cases using only public visible targets and fixed flap transforms, without computing occlusion or reading hidden requirements. PF02 checks one SVG layer in two states, but a pass in this generator is evidence of coordinate/orientation transfer, not evidence that the solver computed occlusion. Failure of the deliberately lower-first occlusion-blind example does not contradict that result.
+
+## Optional variant: PF02-window
+
+PF02-window keeps the same sheet, folds, visibility thresholds and SVG submission
+format. A still has an exact closed pose and must be hidden when open. B has
+known axes in the open view, but its origin may be anywhere in the supplied
+**inclusive anchor rectangle** in V. Only the origin center must be in the
+rectangle; the original tile and visibility rules still apply to all tiles. The
+±0.10 mm point tolerance does not enlarge this window. In the closed view, B
+has a visibility requirement only (no pose target).
+
+Seeds `2k` and `2k+1` share the same geometry and pose targets and differ only
+in whether B must be hidden or visible when closed. Both are solvable. In the
+open view both witnesses pass: one places B under the closed top flap, the
+other beyond its tip. Each witness fails the other instance on closed B
+visibility. No single SVG can satisfy both members, so any deterministic
+strategy that uses only their identical pose targets can pass at most one
+member of a pair. This is evidence that the second-state **visibility
+requirement changes the solution set**, not that a solver needs general
+polygon clipping: the fixed flap boundary still admits simple analytic
+strategies.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold generate --task pf02-window \
+  --seed 0 --public-dir ./window-hidden-public --private-dir ./window-hidden-eval
+uv run python -m spatial_harness_bench.paperfold generate --task pf02-window \
+  --seed 1 --public-dir ./window-visible-public --private-dir ./window-visible-eval
+uv run python -m spatial_harness_bench.paperfold.window_audit --output ./window-audit.json
+```
+
+Public pair starts are 0, 2, 8, 12 and 20 (the partner is the next seed);
+both markers cover all four target rotations. The audit adds 100 fixed
+offline pairs (starts 1000–1198, step 2).
+
+The window task uses task/instance schema 2, with
+`anchor_window: [xmin, ymin, xmax, ymax]` for B's open pose. Legacy PF01/PF02
+keep their V1 inputs and can still be benchmarked separately. In a future
+calibration use whole pairs on undisclosed seeds and report both per-case
+success and **both members passed**; a visible-target-only shortcut can look
+competent on unpaired cases and still never pass a whole pair.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

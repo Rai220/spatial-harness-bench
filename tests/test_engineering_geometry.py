@@ -1,23 +1,40 @@
 import json
 import math
 import os
+import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from spatial_harness_bench.engineering_geometry.__main__ import main, run
 from spatial_harness_bench.engineering_geometry.model import Cable, Circle
+from spatial_harness_bench.engineering_geometry.native import (
+    EVENT_LIMIT,
+    NativeEvents,
+    terminal_code,
+)
 from spatial_harness_bench.engineering_geometry.reference import construct
-from spatial_harness_bench.engineering_geometry.sandbox import SandboxResult, execute
+from spatial_harness_bench.engineering_geometry.sandbox import (
+    LOG_LIMIT,
+    SandboxResult,
+    _DockerResult,
+    execute,
+)
 from spatial_harness_bench.engineering_geometry.svg import SVG_NS, parse_svg, render_svg
 from spatial_harness_bench.engineering_geometry.task import (
-    FAMILIES, PILOT_SEEDS, Addition, Instance, Radii, Spacing, Thickness, make_instance, prompt_for,
+    FAMILIES,
+    PILOT_SEEDS,
+    Addition,
+    Instance,
+    Radii,
+    Spacing,
+    Thickness,
+    make_instance,
+    prompt_for,
 )
 from spatial_harness_bench.engineering_geometry.verifier import verify
-
 
 SOLVED = b'{"status":"solved"}'
 INFEASIBLE = b'{"status":"infeasible"}'
@@ -40,6 +57,113 @@ def alternate_ring(c):
     return (f"M {c.x - c.r:.9f},{c.y:.9f} "
             f"a {c.r:.9f} {c.r:.9f} 45 1 0 {c.r:.9f} {-c.r:.9f} "
             f"a {c.r:.9f} {c.r:.9f} -12 0 0 {-c.r:.9f} {c.r:.9f} z")
+
+
+class NativeEventTests(unittest.TestCase):
+    def test_only_terminal_native_events_affect_classification(self):
+        cases = (
+            ("codex", [{"type": "error", "message": "stream disconnected before completion"},
+                       {"type": "turn.completed"}]),
+            ("opencode", [{"type": "step_finish", "part": {"reason": "length"}},
+                          {"type": "step_start"},
+                          {"type": "step_finish", "part": {"reason": "stop"}}]),
+            ("pi", [{"type": "message_end", "message": {"role": "assistant", "stopReason": "error"}},
+                    {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}]),
+            ("claude-code", [{"type": "assistant", "error": "rate_limit"},
+                             {"type": "assistant", "message": {"stop_reason": "end_turn"}},
+                             {"type": "result", "is_error": False}]),
+        )
+        for profile, events in cases:
+            with self.subTest(profile=profile):
+                stream = NativeEvents(profile)
+                for event in events:
+                    stream.feed(json.dumps(event).encode() + b"\n")
+                self.assertIsNone(stream.code)
+
+    def test_explicit_technical_failure_beats_output_exhaustion(self):
+        cases = (
+            ("opencode", [
+                {"type": "session.error", "error": {"name": "MessageAbortedError"}},
+                {"type": "error", "error": {"type": "output-limit"}},
+            ], "harness_execution"),
+            ("claude-code", [
+                {"type": "assistant", "message": {"stop_reason": "max_tokens"}},
+                {"type": "result", "is_error": True, "errors": [{"type": "provider.auth"}]},
+            ], "provider_error"),
+        )
+        for profile, records, expected in cases:
+            with self.subTest(profile=profile):
+                stream = NativeEvents(profile)
+                for record in records:
+                    stream.feed(json.dumps(record).encode() + b"\n")
+                self.assertEqual(stream.code, expected)
+
+    def test_oversized_event_is_ungraded_until_later_authoritative_completion(self):
+        stream = NativeEvents("pi")
+        message = {"role": "assistant", "content": "x" * EVENT_LIMIT, "stopReason": "error"}
+        stream.feed(json.dumps({"type": "message_end", "message": message}).encode() + b"\n")
+        stream.feed(b'{"type":"agent_end"}\n')
+        self.assertEqual(stream.code, "harness_execution")
+        stream.feed(b'{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}\n')
+        self.assertIsNone(stream.code)
+
+    def test_authoritative_stdout_success_is_not_downgraded_by_uninspectable_stderr(self):
+        stdout, stderr = NativeEvents("codex"), NativeEvents("codex")
+        stderr.feed(b'{"diagnostic":"' + b"x" * EVENT_LIMIT + b'"}\n')
+        stdout.feed(b'{"type":"turn.completed"}\n')
+        self.assertIsNone(terminal_code(stdout, stderr))
+
+    def test_bounded_scanner_recovers_after_large_and_malformed_lines(self):
+        stream = NativeEvents("opencode")
+        stream.feed(b"x" * EVENT_LIMIT)
+        stream.feed(b'x\n{"type":"error","error":{"type":[]}}\n{"type":"sess')
+        self.assertLess(len(stream.pending), EVENT_LIMIT)
+        stream.feed(b'ion.error","error":{"name":"APIError","data":{"statusCode":429}}}')
+        stream.finish()
+        self.assertEqual(stream.code, "gateway")
+
+
+class SandboxStateTests(unittest.TestCase):
+    def test_timeout_does_not_copy_from_a_running_worker_even_if_kill_reports_success(self):
+        ok = _DockerResult(0, b"", b"", False)
+        running = _DockerResult(0, b'{"Status":"running","Error":""}', b"", False)
+        with patch("spatial_harness_bench.engineering_geometry.sandbox._docker",
+                   side_effect=[ok, ok, _DockerResult(None, b"", b"", False), ok, running, ok]) as docker:
+            outcome = execute("local", ["agent"], b"<svg/>", "task", timeout=1)
+        self.assertEqual(outcome.technical_error, "harness exceeded its deadline")
+        self.assertEqual([call.args[0] for call in docker.call_args_list],
+                         ["create", "cp", "start", "kill", "inspect", "rm"])
+
+    def test_memory_failure_takes_precedence_over_native_output_limit(self):
+        ok = _DockerResult(0, b"", b"", False)
+        exited = _DockerResult(0, b'{"Status":"exited","Error":"","ExitCode":137,"OOMKilled":true}', b"", False)
+        with patch("spatial_harness_bench.engineering_geometry.sandbox._docker",
+                   side_effect=[ok, ok, _DockerResult(1, b"", b"", False, "output_limit"), exited, ok]), patch(
+            "spatial_harness_bench.engineering_geometry.sandbox._artifact", side_effect=[None, SOLVED]
+        ) as copy:
+            outcome = execute("local", ["agent"], b"<svg/>", "task", timeout=1, native_agent="pi")
+        self.assertEqual(outcome.technical_error, "harness ran out of sandbox memory")
+        self.assertIsNone(outcome.agent_error)
+        self.assertIsNone(outcome.error_code)
+        self.assertEqual(outcome.status_json, SOLVED)
+        self.assertEqual([call.args[1] for call in copy.call_args_list], ["output.svg", "status.json"])
+
+
+class NetworkIsolationTests(unittest.TestCase):
+    def test_standalone_runner_rejects_noninternal_bridges_before_starting_the_agent(self):
+        def inspect(*args):
+            if args[:2] != ("network", "inspect"):
+                self.fail("the runner attempted to start a worker on a non-internal network")
+            result = b"bridge false\n" if "{{.Internal}}" in args[3] else b"bridge\n"
+            return _DockerResult(0, result, b"", False)
+
+        with patch("spatial_harness_bench.engineering_geometry.sandbox._docker",
+                   side_effect=inspect) as docker:
+            result = execute("local", ["agent"], b"<svg/>", "task", timeout=1, network="ordinary-bridge")
+        self.assertIsNotNone(result.technical_error)
+        self.assertIn("internal Docker bridge", result.technical_error)
+        docker.assert_called_once_with("network", "inspect", "--format", "{{.Driver}} {{.Internal}}",
+                                       "ordinary-bridge")
 
 
 class GeometryTests(unittest.TestCase):
@@ -331,6 +455,35 @@ class RunnerTests(unittest.TestCase):
                                     "--seed", "0", "--output", str(Path(tmp) / "cli"), "--", "agent"]):
                 self.assertEqual(main(), 1)
 
+    def test_nonzero_native_with_deeply_nested_console_log_does_not_abort_series(self):
+        ok = _DockerResult(0, b"", b"", False)
+        failed = _DockerResult(3, b"[" * 15000 + b"]" * 15000, b"", False)
+        exited_failed = _DockerResult(0, b'{"Status":"exited","Error":"","ExitCode":3,"OOMKilled":false}', b"", False)
+        exited_ok = _DockerResult(0, b'{"Status":"exited","Error":"","ExitCode":0,"OOMKilled":false}', b"", False)
+        with TemporaryDirectory() as tmp, patch(
+            "spatial_harness_bench.engineering_geometry.sandbox._docker",
+            side_effect=[ok, ok, failed, exited_failed, ok, ok, ok, ok, exited_ok, ok],
+        ), patch(
+            "spatial_harness_bench.engineering_geometry.sandbox._artifact",
+            side_effect=[b"<svg/>", INFEASIBLE, None, INFEASIBLE],
+        ):
+            output = Path(tmp) / "results"
+            report = run(["agent"], output, image="test", family="incompatible", seed=0, count=2, native_agent="pi")
+            self.assertEqual([row["status"] for row in report["items"]], ["technical_error", "passed"])
+            self.assertEqual(report["items"][0]["code"], "harness_execution")
+            self.assertEqual((output / "0001/output.svg").read_bytes(), b"<svg/>")
+            self.assertEqual((output / "0001/status.json").read_bytes(), INFEASIBLE)
+
+    def test_cli_passes_selected_native_profile(self):
+        with TemporaryDirectory() as tmp, patch(
+            "spatial_harness_bench.engineering_geometry.__main__.execute", return_value=SandboxResult()
+        ) as execute_mock, patch(
+            "sys.argv", ["program", "--image", "test", "--family", "remove-core", "--seed", "0",
+                         "--output", str(Path(tmp) / "cli"), "--native-agent", "claude-code", "--", "agent"]
+        ):
+            self.assertEqual(main(), 1)
+            self.assertEqual(execute_mock.call_args.kwargs["native_agent"], "claude-code")
+
     def test_invalid_seed_count_and_timeout_rejected_before_writes(self):
         with TemporaryDirectory() as tmp:
             output = Path(tmp) / "invalid"
@@ -371,9 +524,91 @@ class DockerTests(unittest.TestCase):
         self.assertIsNone(symlink.output_svg)
         oversize = self.launch('from pathlib import Path; Path("status.json").write_bytes(b"x"*100000)')
         self.assertIn("artifact limit", oversize.agent_error)
-        timed_out = self.launch("import time; time.sleep(30)", timeout=0.5)
+        timed_out = self.launch(
+            'import pathlib,time; pathlib.Path("status.json").write_bytes(b"{}"); time.sleep(30)', timeout=2
+        )
         self.assertIn("deadline", timed_out.technical_error)
         self.assertNotIn("remove container", timed_out.technical_error)
-        nonzero = self.launch("raise SystemExit(75)")
+        self.assertEqual(timed_out.status_json, b"{}")
+        nonzero = self.launch(
+            'import os,pathlib; os.symlink("/etc/passwd", "output.svg"); '
+            'pathlib.Path("status.json").write_bytes(b"{}"); raise SystemExit(75)'
+        )
         self.assertIn("exit 75", nonzero.technical_error)
         self.assertEqual(nonzero.returncode, 75)
+        self.assertIsNone(nonzero.output_svg)
+        self.assertEqual(nonzero.status_json, b"{}")
+
+    def test_container_is_stopped_before_copy_and_copy_checks_are_independent(self):
+        for exit_code in (0, 75):
+            with self.subTest(exit_code=exit_code):
+                result = self.launch(
+                    'import os,pathlib; os.symlink("/etc/passwd", "output.svg"); '
+                    f'pathlib.Path("status.json").write_bytes(b"{{}}"); raise SystemExit({exit_code})'
+                )
+                self.assertIsNone(result.output_svg)
+                self.assertEqual(result.status_json, b"{}")
+                if exit_code:
+                    self.assertIn("exit 75", result.technical_error)
+                else:
+                    self.assertIn("regular file", result.agent_error)
+
+    def test_native_events_after_log_prefix_classify_ungraded_or_zero_without_verifying(self):
+        cases = (
+            ("codex", {"type": "turn.failed", "error": {"message": "unexpected status 503"}}, 0, "gateway", None),
+            ("opencode", {"type": "error", "error": {"type": "provider.auth"}}, 0, "provider_error", None),
+            ("pi", {"type": "message_end", "message": {"role": "assistant", "stopReason": "error"}},
+             0, "provider_error", None),
+            ("claude-code", {"type": "result", "is_error": True, "result": "API Error: 503"}, 0, "gateway", None),
+            ("opencode", {"type": "error", "error": {"type": "output-limit"}}, 1, "output_limit", 0),
+            ("pi", {"type": "message_end", "message": {"role": "assistant", "stopReason": "length"}},
+             0, "output_limit", 0),
+        )
+        image = os.environ["ENGINEERING_GEOMETRY_TEST_IMAGE"]
+        with TemporaryDirectory() as tmp:
+            for i, (profile, event, returncode, expected_code, expected_score) in enumerate(cases):
+                with self.subTest(profile=profile, code=expected_code):
+                    # A correct-looking artifact exists. The oversized console line
+                    # is discarded, and the native record is deliberately not newline-terminated.
+                    code = ('from pathlib import Path; import sys; '
+                            f'Path("status.json").write_bytes({INFEASIBLE!r}); '
+                            f'print("x"*{2 * 1024 * 1024}); '
+                            f'sys.stdout.write({json.dumps(event)!r}); raise SystemExit({returncode})')
+                    folder = Path(tmp) / str(i)
+                    with patch("spatial_harness_bench.engineering_geometry.__main__.verify") as verify_mock:
+                        report = run(["python3", "-c", code], folder, image=image, family="incompatible",
+                                     seed=0, native_agent=profile)
+                    verify_mock.assert_not_called()
+                    item = report["items"][0]
+                    self.assertEqual(item["code"], expected_code)
+                    self.assertEqual(item["score"], expected_score)
+                    self.assertEqual(report["max_score"], int(expected_score is not None))
+                    self.assertEqual((folder / "0001/status.json").read_bytes(), INFEASIBLE)
+                    self.assertEqual(len((folder / "0001/stdout.log").read_bytes()), LOG_LIMIT)
+                    self.assertTrue(item["logs_truncated"])
+
+    def test_oversized_terminal_event_does_not_grade_valid_artifact(self):
+        code = ('import json; from pathlib import Path; '
+                f'Path("status.json").write_bytes({INFEASIBLE!r}); '
+                'print(json.dumps({"type":"message_end","message":{"role":"assistant",'
+                f'"content":"x"*{EVENT_LIMIT},"stopReason":"error"}}}}))')
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "result"
+            with patch("spatial_harness_bench.engineering_geometry.__main__.verify", wraps=verify) as verify_mock:
+                report = run(["python3", "-c", code], output,
+                             image=os.environ["ENGINEERING_GEOMETRY_TEST_IMAGE"], family="incompatible",
+                             seed=0, native_agent="pi")
+            verify_mock.assert_not_called()
+            self.assertEqual(report["items"][0]["status"], "technical_error")
+            self.assertEqual(report["items"][0]["code"], "harness_execution")
+            self.assertIsNone(report["score"])
+            self.assertEqual((output / "0001/status.json").read_bytes(), INFEASIBLE)
+
+    def test_unprofiled_command_keeps_ordinary_zero_exit_artifact_contract(self):
+        code = ('from pathlib import Path; '
+                f'Path("status.json").write_bytes({INFEASIBLE!r}); '
+                f'print({json.dumps({"type": "error", "error": {"type": "provider.auth"}})!r})')
+        with TemporaryDirectory() as tmp:
+            report = run(["python3", "-c", code], Path(tmp) / "result",
+                         image=os.environ["ENGINEERING_GEOMETRY_TEST_IMAGE"], family="incompatible", seed=0)
+        self.assertEqual((report["score"], report["max_score"]), (1, 1))

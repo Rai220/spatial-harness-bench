@@ -1,20 +1,20 @@
 """Docker transport for an evaluator-supplied harness image (no host mounts)."""
 
-from dataclasses import dataclass, replace
-from io import BytesIO
 import json
 import os
 import re
-from selectors import DefaultSelector, EVENT_READ
 import subprocess
 import tarfile
+from dataclasses import dataclass, replace
+from io import BytesIO
+from selectors import EVENT_READ, DefaultSelector
 from tempfile import TemporaryFile
 from time import monotonic
 from uuid import uuid4
 
+from .native import NATIVE_AGENTS, NativeEvents, nonzero_gateway, terminal_code
 from .svg import MAX_SVG_BYTES
 from .verifier import MAX_STATUS_BYTES
-
 
 SUPERVISOR_TIMEOUT = 20
 LOG_LIMIT = 64 * 1024
@@ -30,6 +30,7 @@ class SandboxResult:
     agent_error: str | None = None
     returncode: int | None = None
     logs_truncated: bool = False
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -38,15 +39,17 @@ class _DockerResult:
     stdout: bytes
     stderr: bytes
     truncated: bool
+    native_code: str | None = None
 
 
 def _docker(*args: str, stdin: bytes = b"", timeout: float = SUPERVISOR_TIMEOUT,
-            limit: int = LOG_LIMIT) -> _DockerResult:
+            limit: int = LOG_LIMIT, native_agent: str | None = None) -> _DockerResult:
     # Drain both pipes without storing unlimited output. A file for finite stdin
     # avoids deadlock when the subprocess writes before reading the prompt.
     deadline = monotonic() + timeout
     streams = [bytearray(), bytearray()]
     truncated = False
+    events = [NativeEvents(native_agent), NativeEvents(native_agent)] if native_agent else None
     with TemporaryFile() as payload:
         payload.write(stdin)
         payload.seek(0)
@@ -54,8 +57,8 @@ def _docker(*args: str, stdin: bytes = b"", timeout: float = SUPERVISOR_TIMEOUT,
                               stderr=subprocess.PIPE) as process, DefaultSelector() as selector:
             try:
                 assert process.stdout is not None and process.stderr is not None
-                selector.register(process.stdout, EVENT_READ, streams[0])
-                selector.register(process.stderr, EVENT_READ, streams[1])
+                selector.register(process.stdout, EVENT_READ, 0)
+                selector.register(process.stderr, EVENT_READ, 1)
                 while selector.get_map():
                     left = deadline - monotonic()
                     if left <= 0:
@@ -65,8 +68,11 @@ def _docker(*args: str, stdin: bytes = b"", timeout: float = SUPERVISOR_TIMEOUT,
                         if not chunk:
                             selector.unregister(key.fileobj)
                             continue
-                        remaining = limit - len(key.data)
-                        key.data.extend(chunk[:remaining])
+                        stream = streams[key.data]
+                        remaining = limit - len(stream)
+                        stream.extend(chunk[:remaining])
+                        if events:
+                            events[key.data].feed(chunk)
                         truncated |= len(chunk) > remaining
                 returncode = process.wait(timeout=max(0, deadline - monotonic()))
             except subprocess.TimeoutExpired:
@@ -75,7 +81,12 @@ def _docker(*args: str, stdin: bytes = b"", timeout: float = SUPERVISOR_TIMEOUT,
             except BaseException:
                 process.kill()
                 raise
-    return _DockerResult(returncode, bytes(streams[0]), bytes(streams[1]), truncated)
+    native_code = None
+    if events and returncode is not None:
+        for event_stream in events:
+            event_stream.finish()
+        native_code = terminal_code(*events)
+    return _DockerResult(returncode, bytes(streams[0]), bytes(streams[1]), truncated, native_code)
 
 
 def _inputs(svg: bytes, prompt: bytes) -> bytes:
@@ -136,7 +147,7 @@ def _artifact(container: str, name: str, max_bytes: int) -> bytes | None:
 
 
 def execute(image: str, command: list[str], input_svg: bytes, prompt: str, *,
-            timeout: float, network: str = "none") -> SandboxResult:
+            timeout: float, network: str = "none", native_agent: str | None = None) -> SandboxResult:
     """Run one fresh job. An empty result artifact is distinct from a missing one."""
     if not image or image.startswith("-") or not command or not command[0]:
         raise ValueError("a Docker image and harness command are required")
@@ -144,16 +155,19 @@ def execute(image: str, command: list[str], input_svg: bytes, prompt: str, *,
         raise ValueError("timeout must be positive and finite")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", network) or network.startswith("-") or network == "host":
         raise ValueError("use 'none' or a dedicated Docker bridge network")
+    if native_agent is not None and native_agent not in NATIVE_AGENTS:
+        raise ValueError("unknown native agent profile")
     container = "geometry-" + uuid4().hex
     prompt_bytes = prompt.encode("utf-8")
     result = SandboxResult()
     create_attempted = False
+    stopped = False
     try:
         if network != "none":
-            driver = _required(_docker("network", "inspect", "--format", "{{.Driver}}", network),
-                               "inspect network").strip()
-            if driver != b"bridge":
-                raise _TransportError("only Docker bridge networking is allowed for harnesses")
+            profile = _required(_docker("network", "inspect", "--format", "{{.Driver}} {{.Internal}}", network),
+                                "inspect network").strip()
+            if profile != b"bridge true":
+                raise _TransportError("harness network must be a dedicated internal Docker bridge")
         create_attempted = True
         _required(_docker(
             "create", "--pull=never", "--name", container, "--workdir", "/task",
@@ -164,25 +178,58 @@ def execute(image: str, command: list[str], input_svg: bytes, prompt: str, *,
             "--env", "HOME=/tmp", "--entrypoint", command[0], image, *command[1:],
         ), "create container")
         _required(_docker("cp", "-", f"{container}:/", stdin=_inputs(input_svg, prompt_bytes)), "stage inputs")
-        attached = _docker("start", "-ai", container, stdin=prompt_bytes, timeout=timeout)
+        profile = {"native_agent": native_agent} if native_agent else {}
+        attached = _docker("start", "-ai", container, stdin=prompt_bytes, timeout=timeout, **profile)
         result = replace(result, stdout=attached.stdout, stderr=attached.stderr, logs_truncated=attached.truncated)
         if attached.returncode is None:
-            raise _TransportError("harness exceeded its deadline")
+            result = replace(result, technical_error="harness exceeded its deadline")
+            # Killing the Docker client does not stop the container. Check the
+            # state afterward even if kill raced with a normal container exit.
+            try:
+                _docker("kill", container)
+            except OSError:
+                pass  # A failed kill cannot establish whether the worker already exited.
         state = json.loads(_required(_docker("inspect", "--format", "{{json .State}}", container), "inspect container"))
-        if state["Status"] != "exited" or state["Error"]:
+        stopped = state["Status"] == "exited"
+        if not stopped or state["Error"]:
             raise _TransportError(f"container did not run normally: {state['Error'] or state['Status']}")
-        result = replace(result, returncode=state["ExitCode"])
+        if attached.returncode is not None:
+            result = replace(result, returncode=state["ExitCode"])
         if state["OOMKilled"]:
             raise _TransportError("harness ran out of sandbox memory")
-        if result.returncode != 0 or attached.returncode != 0:
-            raise _TransportError(f"harness process did not finish normally (exit {result.returncode})")
-        result = replace(result, output_svg=_artifact(container, "output.svg", MAX_SVG_BYTES))
-        result = replace(result, status_json=_artifact(container, "status.json", MAX_STATUS_BYTES))
-    except _OutputError as exc:
-        result = replace(result, agent_error=str(exc))
-    except (OSError, _TransportError, json.JSONDecodeError, KeyError) as exc:
-        result = replace(result, technical_error=str(exc))
+        if not result.technical_error:
+            native_code = attached.native_code
+            native_exit = result.returncode in (0, 1) and attached.returncode in (0, 1)
+            if native_code == "output_limit" and native_exit:
+                result = replace(result, agent_error="native agent exhausted its output token budget",
+                                 error_code=native_code)
+            elif native_code in ("gateway", "provider_error") and native_exit:
+                result = replace(result, technical_error="native agent reported an inference failure",
+                                 error_code=native_code)
+            elif result.returncode != 0 or attached.returncode != 0:
+                exit_code = result.returncode or attached.returncode
+                code = "gateway" if native_agent and nonzero_gateway(exit_code, result.stdout, result.stderr) else None
+                result = replace(result, technical_error=f"harness process did not finish normally (exit {exit_code})",
+                                 error_code=code)
+            elif native_code:
+                raise _TransportError("native agent reported a terminal execution failure")
+    except (OSError, _TransportError, ValueError, KeyError, TypeError) as exc:
+        if not result.technical_error:
+            result = replace(result, technical_error=str(exc))
     finally:
+        # A failure is never graded, but preserve every individually valid
+        # artifact for diagnosis, without reading from a running container.
+        if stopped:
+            for name, field, maximum in (("output.svg", "output_svg", MAX_SVG_BYTES),
+                                         ("status.json", "status_json", MAX_STATUS_BYTES)):
+                try:
+                    result = replace(result, **{field: _artifact(container, name, maximum)})
+                except _OutputError as exc:
+                    if not result.technical_error and not result.agent_error:
+                        result = replace(result, agent_error=str(exc))
+                except (OSError, _TransportError) as exc:
+                    if not result.technical_error:
+                        result = replace(result, technical_error=str(exc), error_code=None)
         if create_attempted:
             try:
                 removed = _docker("rm", "-fv", container)
@@ -190,5 +237,6 @@ def execute(image: str, command: list[str], input_svg: bytes, prompt: str, *,
                     _required(removed, "remove container")
             except (OSError, _TransportError) as exc:
                 prior = f"{result.technical_error}; " if result.technical_error else ""
-                result = replace(result, technical_error=f"{prior}{exc}")
+                result = replace(result, technical_error=f"{prior}{exc}",
+                                 error_code=result.error_code if prior else None)
     return result

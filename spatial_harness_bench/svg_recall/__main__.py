@@ -54,6 +54,7 @@ def run(command: list[str], output: Path, mode: str = "code", *, difficulty: str
     if objects not in {"free", "kitchen", "assigned"}:
         raise ValueError(f"Неизвестный набор предметов: {objects}")
     spatial = difficulty != "basic"
+    task = f"{TASK_ID}-{difficulty}" if spatial else TASK_ID
     if not spatial and seed is not None and objects != "assigned":
         raise ValueError("Seed применяется к уровням hard, expert, master и к набору assigned.")
     if objects == "assigned" and drawings_dir is not None:
@@ -78,7 +79,6 @@ def run(command: list[str], output: Path, mode: str = "code", *, difficulty: str
             try:
                 session(command, folder, "draw", draw_prompt, difficulty)
             except GatewayError as exc:
-                task = f"{TASK_ID}-{difficulty}" if spatial else TASK_ID
                 return save_error(output, task, 10, "draw", exc, objects=objects, seed=seed,
                                   modes={"code": exc.report("draw")})
         else:
@@ -87,7 +87,19 @@ def run(command: list[str], output: Path, mode: str = "code", *, difficulty: str
             reference = ("\n".join(assigned) + "\n").encode()
         else:
             reference = read_output(folder, "desc.txt")
-        names = parse_reference(reference)
+        try:
+            names = parse_reference(reference)
+        except ValueError:
+            if drawings_dir is not None or assigned:
+                raise
+            mode_error = {"status": "agent_error", "reason": "invalid_draw_desc", "stage": "draw",
+                          "score": None, "max_score": 10}
+            report = {"task": task, "objects": objects, "seed": seed, "modes": {"code": mode_error}}
+            original = output / "original"
+            original.mkdir(parents=True, exist_ok=False)
+            (original / "desc.txt").write_bytes(reference)
+            (output / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            return report
         if objects == "kitchen":
             complete = sum(all(any(same(name, item) for name in names) for item in pair)
                            for pair in KITCHEN_PAIRS)
@@ -99,7 +111,7 @@ def run(command: list[str], output: Path, mode: str = "code", *, difficulty: str
     pictures = [inspect(data, names) for data in drawings]
     issues = [picture.issue for picture in pictures]
     report = {
-        "task": f"{TASK_ID}-{difficulty}" if spatial else TASK_ID,
+        "task": task,
         "checks": [{"file": name, "status": issue.kind if issue else "ok",
                     "reason": issue.reason if issue else None}
                    for name, issue in zip(FILES, issues, strict=True)],
@@ -172,7 +184,12 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 1
     for mode, result in report["modes"].items():
-        print(f"{mode}: {result['score']}/10" if result["status"] == "complete" else f"{mode}: ошибка харнеса")
+        if result["status"] == "complete":
+            print(f"{mode}: {result['score']}/10")
+        elif result["status"] == "agent_error":
+            print(f"{mode}: недопустимый desc.txt на этапе рисования")
+        else:
+            print(f"{mode}: ошибка харнеса")
     return int(any(r["status"] != "complete" for r in report["modes"].values()))
 
 

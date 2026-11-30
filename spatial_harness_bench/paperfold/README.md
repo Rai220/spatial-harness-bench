@@ -6,7 +6,7 @@ This is a standalone Spatial Harness Bench pilot, not a geometry-generation or p
 
 The file agent receives `template.svg`, `task.json` and `prompt.txt` in `/task`. It writes one `answer.svg` in that directory; it does not copy or edit the trusted template. No agent-supplied preview or status file is graded. The evaluator keeps the seed, private instance and result outside the agent container.
 
-- **U:** unfolded, viewed from the print side; dimensions in mm, x right and y down. Negative positions are part of the chart. The base is 100 × 70 mm. The sheet SVG declares `viewBox="-30 -42 160 154"`, `width="160mm"`, `height="154mm"`.
+- **U:** unfolded, viewed from the print side; dimensions in mm, x right and y down. Negative positions are part of the chart. The base is 100 × 70 mm. PF01, PF02 and PF02-window declare `viewBox="-30 -42 160 154"`, `width="160mm"`, `height="154mm"`.
 - **V:** the fixed camera looking at the initially unprinted side; frame bounds `(0,0,100,70)`, same axes. Map from U via `(100-x,y)`, after reflection in the hinge for a 180° fold. Only folded panels expose their printed face. The base and any unprinted front face are still opaque.
 - **Closed:** far to near, base → left → right → bottom → top. **Open:** the top returns to its 0° position outside the frame; all other panels retain their folds and order. These are just two idealized plane states.
 
@@ -20,7 +20,7 @@ The file agent receives `template.svg`, `task.json` and `prompt.txt` in `/task`.
 
 ## Submission format
 
-UTF-8, no more than 16 KiB, in a regular file (not a link, pipe or directory). SVG namespace, the exact viewport and physical dimensions above. The root contains one `<g id="mark-a">` (plus one `mark-b` for PF02). Each group contains exactly three `rect` elements with `x`, `y`, `width`, `height`, `fill`. Each tile is 1 × 1 mm (±0.02 mm per dimension). The canonical colors, listed in origin / x-tip / y-tip order, are:
+UTF-8, no more than 16 KiB, in a regular file (not a link, pipe or directory). SVG namespace, using the exact viewport and physical dimensions supplied in the task. The root contains one `<g id="mark-a">` (plus one `mark-b` for PF02). Each group contains exactly three `rect` elements with `x`, `y`, `width`, `height`, `fill`. Each tile is 1 × 1 mm (±0.02 mm per dimension). The canonical colors, listed in origin / x-tip / y-tip order, are:
 
 - A: `#e53935`, `#43a047`, `#1e88e5`.
 - B: `#8e24aa`, `#00acc1`, `#fb8c00`.
@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window` task is opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window` and `pf02-edge` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations plus two PF02-window mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window mutations and one PF02-edge mutation in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -145,5 +145,46 @@ Use `--output path/to/new-report.md` to write a new file. The report keeps
 official scores separate from geometrically correct retained artifacts and
 automatically lists timeouts with a correct SVG; it does not infer why the
 session stopped responding.
+
+## Optional variant: PF02-edge
+
+This variant preserves the window contract and a single SVG layer graded
+in both states, but changes the **geometry** of the top flap. Its closing
+edge can slope either way, and can be shallow or deep. The flap polygons
+in `task.json` and `template.svg` give the actual geometry of each
+instance; do not assume the PF02-window horizontal edge. The hinge,
+camera, other panels and fold states are unchanged. This template
+uses `viewBox="-30 -74 160 186"`, `width="160mm"`, `height="186mm"`
+and task/instance schema 3.
+
+An aligned block of eight seeds (start divisible by 8) has the same A
+target and the same B window and orientation in all four layouts:
+shallow rising/falling depth, and deep rising/falling depth. Each
+layout has a pair with opposite closed visibility for B. In a block,
+a fixed placement for the hidden clause cannot pass both shallow slopes;
+a fixed placement for the visible clause cannot pass both deep slopes.
+The diagnostic therefore also detects a deterministic strategy that reads
+the visibility clause but ignores the geometry: at most **6/8** compared
+with **8/8** for the geometry-aware witness. This bound is on identical
+pose inputs with no layout data, not a bound for strategies that read the
+edge or vary answers independently at random.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold.edge_audit --output ./edge-audit.json
+uv run python -m spatial_harness_bench.paperfold run --task pf02-edge \
+  --seed 0 --pairs 4 --image <local-harness-image> --output ./edge-block \
+  -- <harness> <file-agent-flags>
+```
+
+With `--pairs` and no explicit seed, the CLI picks an aligned start for
+PF02-edge. Use four pairs per full block, or a multiple of four to score
+several blocks. Public block starts are `0, 8, 32, 48, 72`. The reproducible
+audit adds 100 blocks with starts 1024–1816 (step 8). Use complete aligned blocks on new seeds for a transfer experiment. Report
+per-case scores, fully solved visibility pairs and fully solved blocks,
+as well as valid retained SVGs that did not earn credit. A witness can
+solve the full set by reading the slope direction and choosing a safe
+side; it need not compute the exact depth, slope magnitude or clipped area.
+This is not a general test of multiple occluders, arbitrary folds or
+paper design.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

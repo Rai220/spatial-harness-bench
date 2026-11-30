@@ -8,10 +8,10 @@ import random
 import unittest
 from xml.etree import ElementTree as ET
 
-from spatial_harness_bench.paperfold.geometry import area, intersection, visible_fraction
+from spatial_harness_bench.paperfold.geometry import area, intersection, validate_template, visible_fraction
 from spatial_harness_bench.paperfold.model import Instance, Requirement
 from spatial_harness_bench.paperfold.svg import Rect
-from spatial_harness_bench.paperfold.template import Affine, FoldState, Panel, Pose, Template
+from spatial_harness_bench.paperfold.template import Affine, FoldState, Panel, Pose, Template, edge_depths, edge_template
 from spatial_harness_bench.paperfold.verifier import evaluate, verify
 
 
@@ -150,6 +150,21 @@ class TestPaperfoldOracles(unittest.TestCase):
                 self.assertEqual(surface.print_visible, values[2 + index])
         bottom = instance.template.surfaces("closed")[3]
         self.assertEqual(bottom.projection.point((14, 70)), (86, 70))
+
+    def test_edge_template_retains_both_unequal_tip_depths(self):
+        for center in (33, 34, 51, 52):
+            for half in (18, 19, 20, 21):
+                for sign in (-1, 1):
+                    left, right = center - sign * half, center + sign * half
+                    with self.subTest(left=left, right=right):
+                        template = edge_template(left, right)
+                        validate_template(template)
+                        closed = template.surfaces("closed")[-1]
+                        opened = template.surfaces("open")[-1]
+                        # Hand-derived: fold about U y=0, then reflect the camera's x.
+                        self.assertEqual(closed.polygon[-2:], ((15, left), (85, right)))
+                        self.assertEqual(opened.polygon[-2:], ((15, -left), (85, -right)))
+                        self.assertEqual(edge_depths(template), (left, right))
 
     def test_template_material_panels_have_expected_areas_and_no_interior_overlap(self):
         instance, _, _ = read_fixture("pf01")

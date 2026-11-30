@@ -269,3 +269,29 @@ class PaperFoldCLITests(TestCase):
                     cli.run(["fixture"], root, image="local", **kwargs)
                 self.assertFalse(root.exists())
             execute.assert_not_called()
+
+    def test_edge_pairs_can_start_on_random_aligned_block(self):
+        with TemporaryDirectory() as temp, patch.object(cli, "randbits", return_value=127):
+            root = Path(temp) / "edge"
+            expected_depths = []
+            closed_b = []
+
+            def execute(**payload):
+                self.assertEqual(set(payload["files"]), PUBLIC)
+                task = json.loads(payload["files"]["task.json"])
+                self.assertEqual((task["task"], task["schema_version"]), ("pf02-edge", 3))
+                self.assertNotIn("top_tip_depths", task)
+                closed_b.append(task["requirements"][2]["visible"])
+                top = next(panel for panel in task["panels"] if panel["id"] == "top")
+                expected_depths.append(tuple(-y for _, y in top["polygon_U"][2:]))
+                return SandboxResult(agent_error="fixture has no submission", error_code="missing_artifact")
+
+            with patch.object(cli, "execute", side_effect=execute):
+                self.assertEqual(cli.main(["run", "--task", "pf02-edge", "--pairs", "4", "--image", "fixture",
+                                           "--output", str(root), "--", "fixture"]), 1)
+            m = json.loads((root / "manifest.json").read_bytes())
+            self.assertEqual((m["seed"], m["pair_count"], m["completed"]), (1016, 4, 8))
+            self.assertEqual(closed_b, [False, True] * 4)
+            self.assertEqual(len(set(expected_depths)), 4)
+            for left, right in zip(expected_depths[::2], expected_depths[1::2], strict=True):
+                self.assertEqual(left, right)

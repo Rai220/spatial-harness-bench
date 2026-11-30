@@ -8,9 +8,12 @@ from .template import Bounds, ENVELOPE_V1, Point, Template
 
 TASKS = ("pf01", "pf02")  # Stable, calibrated V0 suite.
 WINDOW_TASK = "pf02-window"
-SUPPORTED_TASKS = (*TASKS, WINDOW_TASK)
+EDGE_TASK = "pf02-edge"
+PAIR_TASKS = (WINDOW_TASK, EDGE_TASK)
+SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS)
 SCHEMA_VERSION = 1
 WINDOW_SCHEMA_VERSION = 2
+EDGE_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True)

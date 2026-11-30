@@ -1,8 +1,8 @@
-"""Immutable material chart and camera model for the PaperFold V0 envelope."""
+"""Immutable material charts and camera model for the PaperFold envelope."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 type Point = tuple[float, float]
 type Polygon = tuple[Point, ...]
@@ -124,3 +124,29 @@ PANELS = (
 CLOSED = FoldState("closed", tuple(Pose(panel.id, 180 if panel.hinge else 0) for panel in PANELS))
 OPEN = FoldState("open", CLOSED.poses[:-1] + (Pose("top", 0),))
 ENVELOPE_V1 = Template("envelope-v1", PANELS, (CLOSED, OPEN), Affine(a=-1, tx=100), (-30, -42, 130, 112), (0, 0, 100, 70))
+
+
+EDGE_TEMPLATE_ID = "envelope-edge-v1"
+EDGE_PRINT_BOUNDS: Bounds = (-30, -74, 130, 112)
+
+
+def edge_template(left_depth: int, right_depth: int) -> Template:
+    """Change only the top tip; depths are ordered by closed-view x=15,85."""
+    if (type(left_depth) is not int or type(right_depth) is not int
+            or left_depth + right_depth not in (66, 68, 102, 104)
+            or abs(right_depth - left_depth) not in (36, 38, 40, 42)):
+        raise ValueError("invalid PaperFold edge depths")
+    # U-to-closed-V is (100-x,-y) on this flap. Hinge and x endpoints
+    # remain fixed, creating a convex quadrilateral in the enlarged U chart.
+    top = replace(PANELS[-1], polygon=((5, 0), (95, 0), (85, -left_depth), (15, -right_depth)))
+    return replace(ENVELOPE_V1, id=EDGE_TEMPLATE_ID, panels=PANELS[:-1] + (top,), print_bounds=EDGE_PRINT_BOUNDS)
+
+
+def edge_depths(template: Template) -> tuple[int, int]:
+    """Extract a supported template's parameters; reject other typed geometry."""
+    if template.id != EDGE_TEMPLATE_ID or not template.panels or len(template.panels[-1].polygon) != 4:
+        raise ValueError("not a supported PaperFold edge template")
+    left, right = (-point[1] for point in template.panels[-1].polygon[2:])
+    if type(left) is not int or type(right) is not int or template != edge_template(left, right):
+        raise ValueError("not a supported PaperFold edge template")
+    return left, right

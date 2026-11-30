@@ -14,7 +14,7 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 from .geometry import validate_template
-from .model import SUPPORTED_TASKS, TASKS, WINDOW_TASK, Instance
+from .model import EDGE_TASK, PAIR_TASKS, SUPPORTED_TASKS, TASKS, Instance
 from .preview import assembled_svg
 from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
@@ -139,8 +139,8 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
     if pairs is not None:
         if count is not None:
             raise ValueError("specify either count or pairs, not both")
-        if task != WINDOW_TASK or not 1 <= pairs <= MAX_COUNT // 2 or seed % 2:
-            raise ValueError(f"pairs requires task {WINDOW_TASK}, an even seed and 1–{MAX_COUNT // 2} pairs")
+        if task not in PAIR_TASKS or not 1 <= pairs <= MAX_COUNT // 2 or seed % 2:
+            raise ValueError(f"pairs requires pf02-window or pf02-edge, an even seed and 1–{MAX_COUNT // 2} pairs")
         count = 2 * pairs
     count = 1 if count is None else count
     check_seed(seed, count)
@@ -276,11 +276,11 @@ def main(argv: list[str] | None = None) -> int:
 
     batch = commands.add_parser("run", help="evaluate a file-capable harness in fresh containers")
     batch.add_argument("--task", choices=(*SUPPORTED_TASKS, "all"), required=True,
-                       help="'all' runs the calibrated V0 tasks (pf01 and pf02); pf02-window is opt-in")
+                       help="'all' runs the calibrated V0 tasks (pf01 and pf02); window and edge variants are opt-in")
     batch.add_argument("--seed", type=int)
     size = batch.add_mutually_exclusive_group()
     size.add_argument("--count", type=int, help="number of consecutive cases (default: 1)")
-    size.add_argument("--pairs", type=int, help="complete pf02-window even/odd pairs; requires an even seed")
+    size.add_argument("--pairs", type=int, help="complete pf02-window or pf02-edge even/odd pairs; requires an even seed")
     batch.add_argument("--image", required=True)
     batch.add_argument("--network", default="none")
     batch.add_argument("--timeout", type=float, default=180)
@@ -328,7 +328,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("provide the harness command after --")
         seed = args.seed
         if seed is None:
-            seed = randbits(61) << 1 if args.pairs is not None else randbits(62)
+            # Align randomly selected starts for paired experiments: two
+            # arms for a window pair, or eight cases for an edge block.
+            alignment = (3 if args.task == EDGE_TASK else 1) if args.pairs is not None else 0
+            seed = randbits(62 - alignment) << alignment
         report = run(command, args.output, image=args.image, task=args.task, seed=seed, count=args.count,
                      pairs=args.pairs,
                      timeout=args.timeout, network=args.network, native_agent=args.native_agent,

@@ -51,6 +51,11 @@ MUTATIONS = {
         "projection.polygon(panel.polygon), False)",
         "test_fixed_envelope_surface_projection_and_side",
     ),
+    "flatten_slanted_edge": (
+        "template.py", "polygon=((5, 0), (95, 0), (85, -left_depth), (15, -right_depth))",
+        "polygon=((5, 0), (95, 0), (85, -(left_depth+right_depth)/2), (15, -(left_depth+right_depth)/2))",
+        "test_edge_template_retains_both_unequal_tip_depths",
+    ),
     "always_score_closed": (
         "verifier.py", "return instance.template.surfaces(state)",
         "return instance.template.surfaces('closed' if state == 'open' else state)",

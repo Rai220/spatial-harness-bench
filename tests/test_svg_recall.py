@@ -67,6 +67,28 @@ class TestSvgRecall(unittest.TestCase):
         self.assertEqual(picture.issue.kind, "caption")
         self.assertIn("OCR", picture.issue.reason)
 
+    def test_invalid_draw_desc_is_reported_without_running_recognition(self):
+        with TemporaryDirectory() as tmp, patch(
+            "spatial_harness_bench.svg_recall.__main__.subprocess.check_output",
+            return_value="eng\nrus\n",
+        ), patch("spatial_harness_bench.svg_recall.__main__.session") as session:
+            output = Path(tmp) / "run"
+            reused = Path(tmp) / "input"
+            reused.mkdir()
+            invalid = ("\n".join([NAMES[0]] * 10) + "\n").encode()
+            (reused / "desc.txt").write_bytes(invalid)
+            session.side_effect = lambda argv, folder, *args: (folder / "desc.txt").write_bytes(invalid)
+            report = run(["unused"], output)
+            row = report["modes"]["code"]
+            self.assertEqual(row["status"], "agent_error")
+            self.assertEqual(row["reason"], "invalid_draw_desc")
+            self.assertIsNone(row["score"])
+            self.assertEqual(report, json.loads((output / "result.json").read_text()))
+            self.assertEqual((output / "original/desc.txt").read_bytes(), invalid)
+            session.assert_called_once()
+            with self.assertRaises(ValueError):
+                run(["unused"], Path(tmp) / "reused-run", drawings_dir=reused)
+
     def test_draw_then_read_only_sanitized_svg_in_a_fresh_session(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

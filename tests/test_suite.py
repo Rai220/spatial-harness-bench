@@ -40,6 +40,18 @@ class SuiteTest(unittest.TestCase):
             self.assertEqual(suite.options(by_name["engineering_geometry"], False),
                              ("--family", "all", "--count", "5"))
 
+    def test_tooling_selector_preserves_smoke_level_and_seed(self):
+        if not any(b.family == "print3d" for b in suite.catalog()):
+            self.skipTest("Print3D extra required")
+        args = ["--select", "print3d.tooling", "--agent", "pi", "--model", "provider/id",
+                "--seed", "42", "--smoke", "--dry-run"]
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(suite.main(args), 0)
+        block, = json.loads(out.getvalue())["blocks"]
+        self.assertEqual(block["id"], "print3d.tooling")
+        self.assertEqual(block["transport"], "file")
+        self.assertEqual(block["options"], ["--tooling", "--level", "1", "--seed", "42"])
+
     def test_pi_accepts_full_dry_run(self):
         with patch("sys.stdout", new=io.StringIO()) as out:
             self.assertEqual(suite.main(["--all", "--agent", "pi", "--model", "provider/id", "--dry-run"]), 0)

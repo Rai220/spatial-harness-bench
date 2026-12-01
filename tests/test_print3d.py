@@ -28,6 +28,17 @@ class Drawings(unittest.TestCase):
                 self.assertNotIn(case.reference, case.instructions())
                 self.assertIn("model.scad", case.instructions())
 
+    def test_fabrication_tooling_seed_and_numbering(self):
+        first = suite(17, tooling=True)
+        second = suite(39, tooling=True)
+        self.assertEqual([case.level for case in first], list(range(1, 11)))
+        self.assertEqual(len({case.name for case in first}), 10)
+        for case, different in zip(first, second, strict=True):
+            with self.subTest(level=case.level):
+                self.assertEqual([case], suite(17, case.level, tooling=True))
+                self.assertNotEqual(case.instructions(), different.instructions())
+                self.assertNotEqual(case.reference, case.mutant)
+
     def test_third_view_resolves_a_depth_reflection(self):
         # Recover only from the supplied manufacturing drawing and its catalogue.
         # All projected creases must be covered by ink; these necessary conditions
@@ -165,6 +176,32 @@ class MeshGrading(unittest.TestCase):
             second = json.loads((regrade / "01/result.json").read_text())
             self.assertEqual(first, second)
             self.assertEqual(second["score"], 1)
+
+    def test_tooling_cli_grades_the_selected_workshop_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            part = suite(17, 8, tooling=True)[0]
+            submission = directory / "model.scad"
+            submission.write_text(part.reference)
+            cmd = [sys.executable, "-m", "spatial_harness_bench.print3d", "--seed", "17", "--level", "8",
+                   "--tooling", "--grade", str(submission), "--output", str(directory / "result")]
+            result = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(result["mode"], "tooling")
+            self.assertEqual(result["levels"], {"8": 1})
+
+    def test_fabrication_tooling_controls(self):
+        from spatial_harness_bench.print3d.grade import grade
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            source = directory / "model.scad"
+            for case in suite(3510498495, tooling=True):
+                for program, expected in ((case.reference, 1), (case.mutant, 0)):
+                    with self.subTest(level=case.level, expected=expected):
+                        source.write_text(program)
+                        result = grade(case, source, directory)
+                        self.assertIn("extra_mm3", result)
+                        self.assertEqual(result["score"], expected)
 
     def test_workshop_drawings_and_spatial_errors(self):
         from spatial_harness_bench.print3d.grade import grade

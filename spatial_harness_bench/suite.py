@@ -25,7 +25,7 @@ class Block:
     options: tuple[str, ...] = ()
 
 
-def catalog():
+def catalog(*, include_tooling=False):
     blocks = [
         Block("ascii_recall.assigned", "ascii_recall", "file", ("--objects", "assigned")),
         Block("ascii_recall.free", "ascii_recall", "file"),
@@ -45,6 +45,8 @@ def catalog():
                             ("--family", "all", "--count", "5")))
     if importlib.util.find_spec("manifold3d") is not None:
         blocks.append(Block("print3d", "print3d", "file"))
+        if include_tooling:
+            blocks.append(Block("print3d.tooling", "print3d", "file", ("--tooling",)))
     return blocks
 
 
@@ -66,12 +68,13 @@ def options(block, smoke, seed=None):
             "adnd_expedition": ("--max-turns", "2"),
             "building": ("--level", "1"),
             "print3d": ("--level", "1"),
+            "print3d.tooling": (*block.options, "--level", "1"),
             "svg_scenes.generated": (*block.options, "--per-tier", "1"),
             "engineering_geometry": ("--family", "add-core", "--count", "1"),
         }.get(block.name, block.options)
     if seed is not None and block.name in {
         "ascii_recall.assigned", "maze", "svg_recall.hard", "svg_recall.expert", "svg_recall.master",
-        "svg_scenes.generated", "adnd_route", "adnd_memory", "adnd_expedition", "engineering_geometry", "print3d",
+        "svg_scenes.generated", "adnd_route", "adnd_memory", "adnd_expedition", "engineering_geometry", "print3d", "print3d.tooling",
     }:
         selected += ("--seed", str(seed))
     return selected
@@ -338,7 +341,8 @@ def main(argv=None):
     if args.image and args.image.startswith("-"):
         parser.error("invalid Docker image name")
     try:
-        blocks = select(args.select, catalog())
+        selectors = {item.strip() for item in (args.select or "").split(",")}
+        blocks = select(args.select, catalog(include_tooling="print3d.tooling" in selectors))
         for block in blocks:
             if block.mode in {"source", "session"} and not args.agent:
                 raise ValueError(f"{block.name} needs a {block.mode} transport; the selected CLI has none")

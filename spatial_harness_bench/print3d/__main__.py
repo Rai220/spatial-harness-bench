@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--level", type=int, choices=range(1, 11))
+    parser.add_argument("--tooling", action="store_true", help="use the fabrication tooling drawings")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--grade", type=Path, metavar="MODEL.SCAD",
                         help="grade an existing file (requires --level and --seed)")
@@ -27,7 +28,9 @@ def main():
         parser.error("provide a harness command after -- or use --grade")
     from .grade import grade
     seed = args.seed if args.seed is not None else secrets.randbits(63)
-    cases = make_cases(seed, args.level)
+    cases = make_cases(seed, args.level, tooling=args.tooling)
+    identity = {"task": "print3d", "version": 4 if args.tooling else 2, "seed": seed,
+                "mode": "tooling" if args.tooling else "drawing"}
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     scores = []
@@ -37,7 +40,7 @@ def main():
         room.mkdir(parents=True)
         prompt = case.instructions()
         (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
-        result = {"task": "print3d", "version": 2, "seed": seed, "level": case.level,
+        result = {**identity, "level": case.level,
                   "name": case.name, "max_score": 1,
                   "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
         try:
@@ -51,7 +54,7 @@ def main():
         (folder / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         scores.append(result["score"])
     complete = all(score is not None for score in scores)
-    summary = {"task": "print3d", "version": 2, "seed": seed, "max_score": len(scores),
+    summary = {**identity, "max_score": len(scores),
                "score": sum(scores) if complete else None, "status": "complete" if complete else "error",
                "levels": {str(case.level): score for case, score in zip(cases, scores)}}
     (output / "result.json").write_text(json.dumps(summary, indent=2) + "\n")

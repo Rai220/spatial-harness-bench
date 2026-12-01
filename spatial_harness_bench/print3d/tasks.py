@@ -23,9 +23,13 @@ DRAWINGS = (
 )
 
 
-def cases(seed: int, level: int | None = None) -> list[Case]:
+def cases(seed: int, level: int | None = None, *, tooling: bool = False) -> list[Case]:
+    drawings = DRAWINGS
+    if tooling:
+        from .fabrication import TOOLING
+        drawings = TOOLING
     if level is None:
-        return [drawing(seed) for drawing in DRAWINGS]
-    if not 1 <= level <= len(DRAWINGS):
+        return [drawing(seed) for drawing in drawings]
+    if not 1 <= level <= len(drawings):
         raise ValueError("level must be between 1 and 10")
-    return [DRAWINGS[level - 1](seed)]
+    return [drawings[level - 1](seed)]

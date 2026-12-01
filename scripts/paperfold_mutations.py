@@ -18,6 +18,7 @@ PACKAGE = Path("spatial_harness_bench/paperfold")
 UNIT = "test_paperfold_oracles.py"
 WINDOW_UNIT = "test_paperfold_window.py"
 BAND_UNIT = "test_paperfold_band.py"
+PF03_UNIT = "test_paperfold_pf03_oracle.py"
 
 MUTATIONS = {
     "camera_no_reflection": (
@@ -105,6 +106,20 @@ BAND_MUTATIONS = {
 }
 
 
+PF03_MUTATIONS = {
+    "pf03_frozen_world_axis": (
+        "fold_program.py", "world[joint.parent].compose(local[joint.child])",
+        "local[joint.child].compose(world[joint.parent])",
+        "test_manual_points_normal_and_carried_hinge",
+    ),
+    "pf03_forget_parent_when_child_folds": (
+        "fold_program.py", "world[joint.parent].compose(local[joint.child])",
+        "local[joint.child]",
+        "test_manual_points_normal_and_carried_hinge",
+    ),
+}
+
+
 def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
@@ -114,7 +129,8 @@ def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
 
 def run() -> dict:
     rows = []
-    groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS))
+    groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS),
+              (PF03_UNIT, PF03_MUTATIONS))
     targets = [(unit, name, mutation) for unit, group in groups for name, mutation in group.items()]
     for unit, name, (file, old, new, selector) in targets:
         baseline = test(ROOT, unit, selector)

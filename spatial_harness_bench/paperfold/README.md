@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks and `pf03`–`pf05` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks, `pf03`–`pf05` and `pf07` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, and two PF05 depth/pose mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, two PF05 depth/pose, and two PF07 assembly/outline mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -403,5 +403,55 @@ Public pair starts are 0, 2, 4, 6 and 8; the offline audit adds 100
 starts from 1000 to 1198 in steps of two. The chart is mathematically
 verified for the supplied poses. No physical mock-up or dynamic
 finger-operated folding trajectory has been verified.
+
+## PF07 — construct a box on finite stock
+
+PF07 (schema 11, `stock-v1`) supplies an empty stock sheet, outside box
+dimensions, tab contact minima, an actual cut-area budget, and one
+outside print target. The agent designs the net. The verifier does not
+compare against a single template. It reconstructs physical connectivity
+from the submitted cut pieces and checks the candidate's assembly
+instructions. Evaluation assumes zero thickness; signed steps determine
+poses, not a certification of collision-free continuous motion.
+
+The passive SVG uses exactly five direct groups:
+
+- `faces`: 6 axis-aligned rectangles with arbitrary distinct IDs and
+  semantic `data-face` labels. The labels declare intended roles and
+  are checked against actual assembled planes and incidence.
+- `hinges`: 5 directed full-edge lines with parent, child, ±90° and
+  steps 1–5. The root is inferred; the main face graph is a tree.
+- `tabs`: 7 rectangles with owner, recipient, angle and steps 6–12.
+  Recover their full flat bases from geometry. Each free physical seam
+  is served by exactly one tab. Check contact in the receiving plane,
+  contact area from geometry and absence of folded tab overlap.
+- `cuts`: exposed horizontal/vertical line segments, covered once.
+  Order, direction and segmentation are irrelevant. Only annotated
+  hinges and tab bases may have positive-length flat contact.
+- `ink`: 3 disjoint 1 mm tiles with the colors and roles given in the
+  task. Position and side are computed in canonical assembled W.
+
+Specific attributes and finite numeric limits are in `prompt.txt` and
+`task.json`. The physical stock viewport must match. Boundary comparisons
+use 1e-6 mm tolerance, with separate published print tolerances. Fit and
+cut area are graded separately; the latter sums non-overlapping face/tab
+areas rather than using the net's bounding rectangle. The `net` preview
+is a developed diagram, not an answer or full physical simulation.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold run --task pf07 --seed 0 \
+  --image <local-harness-image> --output ./construction -- <harness> <file-agent-flags>
+uv run python -m spatial_harness_bench.paperfold preview \
+  --instance ./construction/0001/instance.json --answer ./construction/0001/answer.svg \
+  --state net --output ./net.svg
+uv run python -m spatial_harness_bench.paperfold.pf07_audit --output ./net-audit.json
+```
+
+The audit covers five public and 100 further deterministic seeds.
+Two non-isomorphic hinge trees are accepted on wide stock. On narrow
+stock the cross shape contains a square wider than the sheet and cannot
+fit even after rotation; the belt still passes. This makes shape choice
+matter relative to the fixed cross baseline; it does not prove that
+the belt is the only topology or is globally optimal.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

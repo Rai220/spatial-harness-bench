@@ -50,7 +50,7 @@ class Rect:
         return ((self.x, self.y), (right, self.y), (right, bottom), (self.x, bottom))
 
 
-def _xml(data: bytes) -> ET.Element:
+def _xml(data: bytes, *, max_nodes: int = 32) -> ET.Element:
     if not data or len(data) > MAX_SVG_BYTES:
         raise SVGError("invalid_svg", f"answer must contain 1–{MAX_SVG_BYTES} bytes")
 
@@ -67,7 +67,7 @@ def _xml(data: bytes) -> ET.Element:
         depth += 1
         # A valid answer needs at most 9 nodes and 3 levels. Some headroom
         # lets ordinary duplicate groups and extra tiles get specific errors.
-        if nodes > 32 or depth > 8:
+        if nodes > max_nodes or depth > 8:
             raise SVGError("unsupported_svg", "SVG nesting or element limit exceeded")
         tree.start("{" + name if "}" in name else name, attrs)
 

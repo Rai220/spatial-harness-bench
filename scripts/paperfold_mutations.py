@@ -22,6 +22,8 @@ PF03_UNIT = "test_paperfold_pf03_oracle.py"
 PF04_UNIT = "test_paperfold_pf04_geometry.py"
 PF05_LAYOUT_UNIT = "test_paperfold_pf05_layout.py"
 DEPTH_UNIT = "test_paperfold_depth.py"
+PF07_FLAT_UNIT = "test_paperfold_pf07_flat.py"
+PF07_SPATIAL_UNIT = "test_paperfold_pf07_spatial.py"
 
 MUTATIONS = {
     "camera_no_reflection": (
@@ -159,6 +161,21 @@ DEPTH_MUTATIONS = {
 }
 
 
+PF07_FLAT_MUTATIONS = {
+    "pf07_ignore_duplicate_cut": (
+        "pf07_flat.py", "cut_count != int(shape_count == 1)", "bool(cut_count) != (shape_count == 1)",
+        "test_duplicate_boundary_segment_does_not_count_as_area",
+    ),
+}
+PF07_SPATIAL_MUTATIONS = {
+    "pf07_ignore_folded_tab_overlap": (
+        "pf07_spatial.py", "if any(area(intersection(patch, other)) > AREA_EPS for other in received[tab.recipient]):",
+        "if False:",
+        "test_tabs_can_be_flat_disjoint_but_overlap_after_assembly",
+    ),
+}
+
+
 def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
@@ -170,7 +187,8 @@ def run() -> dict:
     rows = []
     groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS),
               (PF03_UNIT, PF03_MUTATIONS), (PF04_UNIT, PF04_MUTATIONS),
-              (PF05_LAYOUT_UNIT, PF05_LAYOUT_MUTATIONS), (DEPTH_UNIT, DEPTH_MUTATIONS))
+              (PF05_LAYOUT_UNIT, PF05_LAYOUT_MUTATIONS), (DEPTH_UNIT, DEPTH_MUTATIONS),
+              (PF07_FLAT_UNIT, PF07_FLAT_MUTATIONS), (PF07_SPATIAL_UNIT, PF07_SPATIAL_MUTATIONS))
     targets = [(unit, name, mutation) for unit, group in groups for name, mutation in group.items()]
     for unit, name, (file, old, new, selector) in targets:
         baseline = test(ROOT, unit, selector)

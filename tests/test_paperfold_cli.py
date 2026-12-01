@@ -16,6 +16,7 @@ from spatial_harness_bench.paperfold import __main__ as cli
 from spatial_harness_bench.paperfold.pf03_audit import solve as solve_dart
 from spatial_harness_bench.paperfold.pf04_audit import solve as solve_box
 from spatial_harness_bench.paperfold.pf05_audit import solve as solve_gadget
+from spatial_harness_bench.paperfold.pf07_audit import solve as solve_construction
 from spatial_harness_bench.paperfold.reference import solve
 from spatial_harness_bench.paperfold.sandbox import SandboxResult
 from spatial_harness_bench.paperfold.task import make_instance
@@ -118,6 +119,27 @@ class PaperFoldCLITests(TestCase):
                                                "--output", str(dest)]), 0)
                     text = dest.read_bytes()
                     self.assertEqual(b"#e53935" not in text, hidden and view == "aperture-b")
+
+    def test_pf07_net_preview_and_narrow_stock_grade_through_cli(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            public, private = root / "public", root / "private"
+            self.assertEqual(cli.main(["generate", "--task", "pf07", "--seed", "0",
+                                       "--public-dir", str(public), "--private-dir", str(private)]), 0)
+            self.assertEqual(set(p.name for p in public.iterdir()), PUBLIC)
+            spec = (public / "task.json").read_bytes()
+            for topology, expected in (("belt", 0), ("cross", 1)):
+                path = root / f"{topology}.svg"
+                path.write_bytes(solve_construction(spec, topology))
+                argv = ["--instance", str(private / "instance.json"), "--answer", str(path)]
+                result = root / f"{topology}.json"
+                self.assertEqual(cli.main(["verify", *argv, "--output", str(result)]), expected)
+                if topology == "cross":
+                    self.assertEqual(json.loads(result.read_bytes())["codes"], ["outside_stock"])
+                else:
+                    preview = root / "net.svg"
+                    self.assertEqual(cli.main(["preview", *argv, "--state", "net", "--output", str(preview)]), 0)
+                    self.assertIn(b'viewBox="0 0 210 64"', preview.read_bytes())
 
     def test_verify_does_not_follow_links_or_wait_on_untrusted_nonregular_files(self):
         with TemporaryDirectory() as temp:

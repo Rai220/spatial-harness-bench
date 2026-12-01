@@ -15,8 +15,9 @@ CONTRAST_TASK = "pf02-contrast"
 PF03_TASK = "pf03"
 PF04_TASK = "pf04"
 PF05_TASK = "pf05"
+PF07_TASK = "pf07"
 PAIR_TASKS = (WINDOW_TASK, EDGE_TASK, BAND_TASK, AREA_TASK, CONTRAST_TASK, PF05_TASK)
-SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS, PF03_TASK, PF04_TASK)
+SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS, PF03_TASK, PF04_TASK, PF07_TASK)
 SCHEMA_VERSION = 1
 WINDOW_SCHEMA_VERSION = 2
 EDGE_SCHEMA_VERSION = 3
@@ -26,6 +27,7 @@ CONTRAST_SCHEMA_VERSION = 6
 PF03_SCHEMA_VERSION = 7
 PF04_SCHEMA_VERSION = 8
 PF05_SCHEMA_VERSION = 9
+PF07_SCHEMA_VERSION = 11
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,14 @@ class SeamRequirement:
 
 
 @dataclass(frozen=True)
+class BoxRequirement:
+    dimensions: tuple[int, int, int]
+    stock: tuple[int, int]
+    max_cut_area: int
+    ink_centers: tuple[Point, Point, Point]
+
+
+@dataclass(frozen=True)
 class Instance:
     task: str
     seed: int
@@ -67,6 +77,7 @@ class Instance:
     template: PrintTemplate = ENVELOPE_V1
     tolerances: Tolerances = field(default_factory=Tolerances)
     seam: SeamRequirement | None = None
+    construction: BoxRequirement | None = None
 
     @property
     def markers(self) -> tuple[str, ...]:

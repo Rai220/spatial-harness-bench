@@ -14,7 +14,7 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 from .geometry import validate_template
-from .model import EDGE_TASK, PAIR_TASKS, PF03_TASK, PF04_TASK, SUPPORTED_TASKS, TASKS, Instance
+from .model import EDGE_TASK, PAIR_TASKS, PF03_TASK, PF04_TASK, PF05_TASK, SUPPORTED_TASKS, TASKS, Instance
 from .preview import assembled_svg
 from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
@@ -43,6 +43,8 @@ def _verifier_fingerprint(task: str = "all") -> str:
         return _source_fingerprint(*base, "rigid.py", "fold_program.py", "views.py", "pf03_layout.py", "pf03_task.py")
     if task == PF04_TASK:
         return _source_fingerprint(*base, "rigid.py", "fold_program.py", "pf04_layout.py", "pf04_task.py", "pf04_grade.py")
+    if task == PF05_TASK:
+        return _source_fingerprint(*base, "rigid.py", "views.py", "depth.py", "pf05_layout.py", "pf05_task.py")
     return _source_fingerprint(*base)
 
 
@@ -276,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     preview = commands.add_parser("preview", help="render an assembled view, never used for scoring")
     preview.add_argument("--instance", type=Path, required=True)
     preview.add_argument("--answer", type=Path, required=True)
-    preview.add_argument("--state", choices=("closed", "open", "top", "bottom", "seam"), required=True)
+    preview.add_argument("--state", choices=("closed", "open", "top", "bottom", "seam", "aperture-a", "aperture-b", "reveal"), required=True)
     preview.add_argument("--output", type=Path, required=True)
 
     batch = commands.add_parser("run", help="evaluate a file-capable harness in fresh containers")

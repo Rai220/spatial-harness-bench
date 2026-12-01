@@ -41,6 +41,13 @@ class TestPaperFoldDepth(TestCase):
         farther = OpaqueProjection(tile, DepthPlane(x=2, y=3, constant=6), 50)
         self.assertAlmostEqual(projected_visible_fraction(tile, coplanar, 0, (farther,), viewport), 1)
 
+    def test_tiny_overlap_near_intersection_is_not_a_coplanar_tie(self):
+        viewport = (0, 0, 1, 1)
+        tile = rectangle(viewport)
+        mask = OpaqueProjection(rectangle((0, 0, 1e-10, 1)), DepthPlane(x=1), 0)
+        self.assertAlmostEqual(projected_visible_fraction(tile, DepthPlane(), 0, (mask,), viewport),
+                               1 - 1e-10, places=13)
+
     def test_clipping_uses_full_projected_tile_as_denominator(self):
         tile = rectangle((-1, 0, 3, 2))
         viewport = (0, 0, 2, 2)

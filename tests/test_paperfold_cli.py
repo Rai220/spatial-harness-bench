@@ -15,6 +15,7 @@ from unittest.mock import patch
 from spatial_harness_bench.paperfold import __main__ as cli
 from spatial_harness_bench.paperfold.pf03_audit import solve as solve_dart
 from spatial_harness_bench.paperfold.pf04_audit import solve as solve_box
+from spatial_harness_bench.paperfold.pf05_audit import solve as solve_gadget
 from spatial_harness_bench.paperfold.reference import solve
 from spatial_harness_bench.paperfold.sandbox import SandboxResult
 from spatial_harness_bench.paperfold.task import make_instance
@@ -96,6 +97,27 @@ class PaperFoldCLITests(TestCase):
             self.assertEqual(cli.main(["preview", *files, "--state", "seam", "--output", str(preview)]), 0)
             self.assertIn(b'id="east-ink"', preview.read_bytes())
             self.assertIn(b'id="bottom-ink"', preview.read_bytes())
+
+    def test_pf05_complete_pair_and_three_preview_views(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            def solve_worker(**kwargs):
+                files = kwargs["files"]
+                self.assertEqual(set(files), PUBLIC)
+                return SandboxResult(answer=solve_gadget(files["task.json"]), returncode=0)
+
+            with patch.object(cli, "execute", side_effect=solve_worker):
+                report = cli.run(["fixture"], root / "run", image="local", task="pf05", seed=0, pairs=1)
+            self.assertEqual(report["passed"], 2)
+            for i, hidden in enumerate((True, False), 1):
+                folder = root / f"run/{i:04d}"
+                for view in ("aperture-a", "aperture-b", "reveal"):
+                    dest = folder / f"{view}.svg"
+                    self.assertEqual(cli.main(["preview", "--instance", str(folder / "instance.json"),
+                                               "--answer", str(folder / "answer.svg"), "--state", view,
+                                               "--output", str(dest)]), 0)
+                    text = dest.read_bytes()
+                    self.assertEqual(b"#e53935" not in text, hidden and view == "aperture-b")
 
     def test_verify_does_not_follow_links_or_wait_on_untrusted_nonregular_files(self):
         with TemporaryDirectory() as temp:

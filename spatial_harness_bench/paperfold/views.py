@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isclose
 
+from .depth import DepthPlane, OpaqueProjection
 from .rigid import Point3, Rigid
 from .template import Affine, Panel, Surface
 
@@ -13,6 +14,19 @@ _VIEW_EPS = 1e-10
 
 def _dot(a: Point3, b: Point3) -> float:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+@dataclass(frozen=True)
+class DepthSurface(Surface):
+    """Opaque material and its depth over V, if the face projects to area."""
+
+    depth: DepthPlane | None
+    layer: int
+
+    def opaque_projection(self) -> OpaqueProjection | None:
+        if self.depth is None:
+            return None
+        return OpaqueProjection(self.polygon, self.depth, self.layer)
 
 
 @dataclass(frozen=True)
@@ -40,3 +54,14 @@ class OrthographicView:
         # Camera chart parity does not determine whether the print faces the camera.
         front = _dot(self.toward_camera, pose.z) > _VIEW_EPS
         return Surface(panel.id, projection, projection.polygon(panel.polygon), front)
+
+    def depth_surface(self, panel: Panel, pose: Rigid, layer: int) -> DepthSurface:
+        projected = self.surface(panel, pose)
+        if abs(_dot(self.toward_camera, pose.z)) <= _VIEW_EPS:
+            return DepthSurface(panel.id, projected.projection, projected.polygon, False, None, layer)
+        u = projected.projection.inverse()
+        dzx = _dot(self.toward_camera, pose.x)
+        dzy = _dot(self.toward_camera, pose.y)
+        origin = _dot(self.toward_camera, pose.translation)
+        depth = DepthPlane(dzx * u.a + dzy * u.c, dzx * u.b + dzy * u.d, origin + dzx * u.tx + dzy * u.ty)
+        return DepthSurface(panel.id, projected.projection, projected.polygon, projected.print_visible, depth, layer)

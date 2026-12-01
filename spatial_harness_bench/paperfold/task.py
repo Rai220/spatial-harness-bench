@@ -25,6 +25,8 @@ from .model import (
     PF03_TASK,
     PF04_SCHEMA_VERSION,
     PF04_TASK,
+    PF05_SCHEMA_VERSION,
+    PF05_TASK,
     SCHEMA_VERSION,
     SUPPORTED_TASKS,
     WINDOW_SCHEMA_VERSION,
@@ -36,6 +38,8 @@ from .model import (
 from .pf03_layout import DART
 from .pf03_task import dart_prompt, dart_spec, make_dart_instance
 from .pf04_task import box_private_spec, box_prompt, box_public_spec, make_box_instance
+from .pf05_layout import GADGET
+from .pf05_task import gadget_prompt, gadget_spec, make_gadget_instance
 from .svg import MAX_SVG_BYTES, PALETTES
 from .template import (
     AREA_TEMPLATE_ID,
@@ -183,6 +187,8 @@ def _contrast_instance(seed: int) -> Instance:
 
 
 def _schema_version(task: str) -> int:
+    if task == PF05_TASK:
+        return PF05_SCHEMA_VERSION
     if task == PF04_TASK:
         return PF04_SCHEMA_VERSION
     if task == PF03_TASK:
@@ -204,6 +210,8 @@ def make_instance(task: str, seed: int) -> Instance:
         raise ValueError(f"unknown PaperFold task: {task!r}")
     if not _seed_ok(seed):
         raise ValueError("seed must be a nonnegative signed 64-bit integer")
+    if task == PF05_TASK:
+        return make_gadget_instance(seed)
     if task == PF04_TASK:
         return make_box_instance(seed)
     if task == PF03_TASK:
@@ -272,6 +280,8 @@ def _public_spec(instance: Instance) -> dict:
                    "position_tolerance_mm": instance.tolerances.position,
                    "axis_tolerance_mm": instance.tolerances.axis,
                    "max_bytes": MAX_SVG_BYTES, "palettes": {m: PALETTES[m] for m in instance.markers}}
+    if instance.task == PF05_TASK:
+        return gadget_spec(instance, _requirements(instance), answer)
     if instance.task == PF03_TASK:
         return dart_spec(instance, _requirements(instance), answer, PF03_SCHEMA_VERSION)
     if not isinstance(template, Template):
@@ -304,6 +314,8 @@ def _points(values: tuple[float, ...]) -> str:
 
 
 def _prompt(spec: dict) -> str:
+    if spec["task"] == PF05_TASK:
+        return _finish_prompt(gadget_prompt(spec), spec, None, "")
     if spec["task"] == PF03_TASK:
         return _finish_prompt(dart_prompt(spec), spec, "Anchor", "")
     answer = spec["answer"]
@@ -356,11 +368,16 @@ def _prompt(spec: dict) -> str:
     return _finish_prompt(lines, spec, position_target, visibility_prefix)
 
 
-def _finish_prompt(lines: list[str], spec: dict, position_target: str, visibility_prefix: str) -> str:
+def _finish_prompt(lines: list[str], spec: dict, position_target: str | None, visibility_prefix: str) -> str:
     answer = spec["answer"]
+    if position_target is None:
+        pose = (f"Both offsets must match each component within ±{answer['axis_tolerance_mm']:.2f} mm; "
+                "no mirroring or degenerate basis.")
+    else:
+        pose = (f"{position_target} and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
+                f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.")
     lines.extend((
-        f"{position_target} and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
-        f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.",
+        pose,
         f"{visibility_prefix}Each visible tile must have at least {spec['visibility']['minimum_visible']:.0%} "
         "of its area visible; "
         f"each hidden tile may show at most {spec['visibility']['maximum_hidden']:.0%}. "
@@ -412,6 +429,8 @@ def public_files(instance: Instance) -> dict[str, bytes]:
 
 
 def _template_id(task: str) -> str:
+    if task == PF05_TASK:
+        return GADGET.id
     if task == PF03_TASK:
         return DART.id
     if task == CONTRAST_TASK:
@@ -430,7 +449,7 @@ def instance_json(instance: Instance) -> bytes:
     if instance.seam is not None:
         raise ValueError("unexpected assembled seam requirement")
     slanted = instance.task in _SLANTED_TASKS
-    expected_template = DART if instance.task == PF03_TASK else ENVELOPE_V1
+    expected_template = {PF03_TASK: DART, PF05_TASK: GADGET}.get(instance.task, ENVELOPE_V1)
     if instance.tolerances != Tolerances() or (not slanted and instance.template != expected_template):
         raise ValueError(f"private wire format supports {_template_id(instance.task)} with fixed tolerances")
     spec = {"schema_version": _schema_version(instance.task), "template_version": instance.template.id,
@@ -498,10 +517,10 @@ def load_instance(data: bytes) -> Instance:
             or not _seed_ok(spec["seed"])
         ):
             raise ValueError("invalid private instance header")
-        if task == PF03_TASK:
-            case = make_dart_instance(spec["seed"])
+        if task in (PF03_TASK, PF05_TASK):
+            case = make_instance(task, spec["seed"])
             if _json(spec["requirements"]) != _json(_requirements(case)):
-                raise ValueError("PF03 private requirements do not match the seed")
+                raise ValueError(f"{task.upper()} private requirements do not match the seed")
             return case
         template = ENVELOPE_V1
         if slanted:

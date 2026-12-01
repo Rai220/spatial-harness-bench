@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks, `pf03`, and `pf04` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks and `pf03`–`pf05` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, and two PF04 seam mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, and two PF05 depth/pose mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -361,5 +361,47 @@ scored. The independent oracle uses a literal rectangular box to check
 assembled face coordinates and a closed-form cut-edge map for positive
 and negative SVGs. This is a check of matching artwork in an ideal
 assembly, not material thickness, manufacturing or collision clearance.
+
+## PF05 — visibility through three states of a fortune-teller
+
+PF05 (schema 9, `gadget-v1`) models one uncut 800 × 800 mm square in
+ideal zero-thickness geometry. The task describes the double-blintz
+material chart: first corners down, then diamond tips up. The packet Q
+has eight triangular sectors and four original material layers per
+sector. U vertex identities and the physical printed side are preserved
+between two coupled aperture poses and a separate north numbered-flap
+reveal. The aperture views use the **same** orthographic camera. Occlusion
+is decided per projected point, using actual facet depth; equal depths
+use the declared material order. Both sides remain opaque.
+
+Submit a single `answer.svg` in the usual three-rectangle `mark-a`
+print-layer subset (the 16 KiB limit is unchanged):
+`width="800mm" height="800mm" viewBox="-400 -400 800 800"`.
+The marker must be visible with the required axes and inclusive anchor
+window in `aperture-a` and `reveal`. Both supplied windows constrain
+the origin without outside tolerance. In `aperture-b` all three tiles
+must instead be visible (≥99% each) or hidden (≤1% each) as requested.
+Tile rectangles must stay on a single material chart facet.
+
+Both halves of a pair have identical geometry, axes and windows; only
+the `aperture-b` requirement differs. The positive SVG from each half
+fails the other solely on that visibility condition. The independent
+ray oracle also confirms a change in the foremost material at one
+fixed in-frame point. This is not a claim that two coincident silhouettes
+must reverse depth across the entire scene.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold run --task pf05 --seed 0 --pairs 1 \
+  --image <local-harness-image> --output ./gadget-pair -- <harness> <file-agent-flags>
+uv run python -m spatial_harness_bench.paperfold preview \
+  --instance ./gadget-pair/0001/instance.json --answer ./gadget-pair/0001/answer.svg \
+  --state aperture-b --output ./gadget-b.svg
+uv run python -m spatial_harness_bench.paperfold.pf05_audit --output ./gadget-audit.json
+```
+
+Public pair starts are 0, 2, 4, 6 and 8; the offline audit adds 100
+starts from 1000 to 1198 in steps of two. The chart is mathematically
+verified for the supplied poses. No physical mock-up or dynamic
+finger-operated folding trajectory has been verified.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

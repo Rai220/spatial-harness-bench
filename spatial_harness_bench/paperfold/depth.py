@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .geometry import AREA_EPS, GeometryLimit, area, intersection, rectangle, visible_fraction
+from math import fsum
+
+from .geometry import AREA_EPS, MAX_FRAGMENTS, GeometryLimit, _subtract, area, intersection, rectangle
 from .template import Bounds, Point, Polygon
 
-_DEPTH_EPS = 1e-9  # mm in camera depth; trusted, idealized coplanar surfaces.
+_DEPTH_EPS = 1e-9  # mm, for trusted coplanar surfaces
+_SLOPE_EPS = 1e-12  # depth mm per unit in each view axis
 
 
 @dataclass(frozen=True)
@@ -48,30 +51,46 @@ def _positive_polygon(subject: Polygon, values: tuple[float, ...]) -> Polygon:
     return points[:-1] if len(points) > 1 and points[0] == points[-1] else points
 
 
-def projected_visible_fraction(tile: Polygon, depth: DepthPlane, layer: int,
-                               masks: tuple[OpaqueProjection, ...], viewport: Bounds) -> float:
-    """Subtract the union of locally nearer footprints from a projected tile.
+def nearer_mask(clipped: Polygon, depth: DepthPlane, layer: int, mask: OpaqueProjection) -> Polygon:
+    overlap = intersection(clipped, mask.polygon)
+    if not overlap:
+        return ()
+    delta = mask.depth.minus(depth)
+    # Classify planes, not the size of a submitted overlap: a thin sliver
+    # along the intersection of two different planes is not a layer tie.
+    if max(abs(delta.x), abs(delta.y)) <= _SLOPE_EPS and abs(delta.constant) <= _DEPTH_EPS:
+        if mask.layer == layer:
+            raise GeometryLimit("coincident material needs a declared layer order")
+        return overlap if mask.layer > layer else ()
+    values = tuple(delta.at(p) for p in overlap)
+    positive = _positive_polygon(overlap, values)
+    return positive if area(positive) > AREA_EPS else ()
 
-    Every mask is paper, whether or not its observer-facing side carries ink.
-    Viewport-clipped area still uses the full projected tile as denominator.
-    """
+
+def projected_visible_fragments(tile: Polygon, depth: DepthPlane, layer: int,
+                                masks: tuple[OpaqueProjection, ...], viewport: Bounds) -> tuple[Polygon, ...]:
+    """Subtract the union of locally nearer opaque material from a projected polygon."""
     clipped = intersection(tile, rectangle(viewport))
     if not clipped:
-        return 0.0
-    in_front = []
+        return ()
+    fragments = [clipped]
     for mask in masks:
-        overlap = intersection(clipped, mask.polygon)
-        if not overlap:
+        upper = nearer_mask(clipped, depth, layer, mask)
+        if not upper:
             continue
-        delta = mask.depth.minus(depth)
-        values = tuple(delta.at(p) for p in overlap)
-        if max(map(abs, values)) <= _DEPTH_EPS:
-            if mask.layer == layer:
-                raise GeometryLimit("coincident material needs a declared layer order")
-            if mask.layer > layer:
-                in_front.append(overlap)
-            continue
-        positive = _positive_polygon(overlap, values)
-        if area(positive) > AREA_EPS:
-            in_front.append(positive)
-    return visible_fraction(tile, tuple(in_front), viewport)
+        fragments = [piece for part in fragments for piece in _subtract(part, upper)]
+        if len(fragments) > MAX_FRAGMENTS:
+            raise GeometryLimit("too many visible fragments")
+        if not fragments:
+            return ()
+    return tuple(fragments)
+
+
+def projected_visible_fraction(tile: Polygon, depth: DepthPlane, layer: int,
+                               masks: tuple[OpaqueProjection, ...], viewport: Bounds) -> float:
+    """Visible area divided by the full projected area, including anything clipped."""
+    original = area(tile)
+    if original <= AREA_EPS:
+        return 0.0
+    parts = projected_visible_fragments(tile, depth, layer, masks, viewport)
+    return min(1.0, max(0.0, fsum(map(area, parts)) / original))

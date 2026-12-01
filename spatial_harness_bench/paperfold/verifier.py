@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from itertools import combinations
 
+from .depth import nearer_mask, projected_visible_fraction
 from .geometry import AREA_EPS, area, contains, cross, difference, intersection, rectangle, touches_segment, visible_fraction
-from .model import PF03_TASK, PF04_TASK, Instance, Requirement
+from .model import PF03_TASK, PF04_TASK, PF05_TASK, Instance, Requirement
 from .svg import PALETTES, Rect, SVGError, parse_answer
 from .template import Point, Surface
+from .views import DepthSurface
 
 type Layer = dict[str, dict[str, Rect]]
 
@@ -31,6 +33,8 @@ def check_names(task: str | None = None) -> tuple[str, ...]:
         return (*CHECKS[:-2], "visibility_top_correct", "visibility_bottom_correct")
     if task == PF04_TASK:
         return ("format_valid", "geometry_valid", "position_correct", "seam_position_correct", "seam_tangent_correct")
+    if task == PF05_TASK:
+        return (*CHECKS[:-2], *(f"visibility_{state}_correct" for state in ("aperture-a", "aperture-b", "reveal")))
     return CHECKS
 
 
@@ -150,12 +154,26 @@ def _observe(instance: Instance, requirement: Requirement, tiles: dict[str, Rect
     polygons = {role: carrier.projection.polygon(tile.polygon) for role, tile in tiles.items()}
     viewport = rectangle(instance.template.view_bounds)
     clips = tuple(intersection(polygon, viewport) for polygon in polygons.values())
-    occluders = tuple(surface.panel for surface in upper
-                      if any(area(intersection(clip, surface.polygon)) > AREA_EPS for clip in clips))
-    fractions = {
-        role: visible_fraction(polygon, masks, instance.template.view_bounds) if carrier.print_visible else 0.0
-        for role, polygon in polygons.items()
-    }
+    if isinstance(carrier, DepthSurface):
+        depth = carrier.depth
+        candidates = tuple((s.panel, opaque) for s in surfaces
+                           if s.panel != carrier.panel and isinstance(s, DepthSurface)
+                           and (opaque := s.opaque_projection()) is not None)
+        occluders = tuple(name for name, opaque in candidates
+                          if depth is not None and any(nearer_mask(clip, depth, carrier.layer, opaque) for clip in clips))
+        depth_masks = tuple(opaque for _, opaque in candidates)
+        fractions = {
+            role: projected_visible_fraction(polygon, depth, carrier.layer, depth_masks, instance.template.view_bounds)
+            if carrier.print_visible and depth is not None else 0.0
+            for role, polygon in polygons.items()
+        }
+    else:
+        occluders = tuple(surface.panel for surface in upper
+                          if any(area(intersection(clip, surface.polygon)) > AREA_EPS for clip in clips))
+        fractions = {
+            role: visible_fraction(polygon, masks, instance.template.view_bounds) if carrier.print_visible else 0.0
+            for role, polygon in polygons.items()
+        }
     position_error = None
     axis_errors = {}
     actual_sign = target_sign = None

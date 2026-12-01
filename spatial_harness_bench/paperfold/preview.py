@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from .depth import projected_visible_fragments
 from .geometry import contains, intersection, rectangle
 from .model import Instance
 from .svg import PALETTES, parse_answer
+from .views import DepthSurface
 
 
 def assembled_svg(instance: Instance, answer: bytes, state: str) -> bytes:
@@ -30,10 +32,27 @@ def assembled_svg(instance: Instance, answer: bytes, state: str) -> bytes:
             points = " ".join(f"{x:.9g},{y:.9g}" for x, y in visible)
             lines.append(f'  <polygon points="{points}" fill="{color}"/>')
 
-    for surface in template.surfaces(state):
-        draw(surface.polygon, "#f6f4ef" if surface.print_visible else "#cbd3d8")
-        if surface.print_visible:
-            for marker, role in by_panel.get(surface.panel, ()):
-                draw(surface.projection.polygon(layer[marker][role].polygon), PALETTES[marker][role])
+    surfaces = template.surfaces(state)
+    for surface in surfaces:
+        color = "#f6f4ef" if surface.print_visible else "#cbd3d8"
+        if isinstance(surface, DepthSurface):
+            if surface.depth is None:
+                continue
+            masks = tuple(opaque for other in surfaces if other.panel != surface.panel
+                          and isinstance(other, DepthSurface) and (opaque := other.opaque_projection()) is not None)
+            for part in projected_visible_fragments(surface.polygon, surface.depth, surface.layer, masks,
+                                                    template.view_bounds):
+                draw(part, color)
+            if surface.print_visible:
+                for marker, role in by_panel.get(surface.panel, ()):
+                    tile = surface.projection.polygon(layer[marker][role].polygon)
+                    for part in projected_visible_fragments(tile, surface.depth, surface.layer, masks,
+                                                            template.view_bounds):
+                        draw(part, PALETTES[marker][role])
+        else:
+            draw(surface.polygon, color)
+            if surface.print_visible:
+                for marker, role in by_panel.get(surface.panel, ()):
+                    draw(surface.projection.polygon(layer[marker][role].polygon), PALETTES[marker][role])
     lines.append("</svg>")
     return ("\n".join(lines) + "\n").encode()

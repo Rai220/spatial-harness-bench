@@ -5,18 +5,22 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
+from functools import cache
 from itertools import combinations
 from math import fsum
 
 from .depth import OpaqueProjection, projected_visible_fragments
-from .geometry import AREA_EPS, area, contains, cross, difference, intersection
+from .geometry import AREA_EPS, GeometryLimit, area, cross, difference, intersection
 from .svg import SVGError, _SEPARATOR, _XML_SPACE, _element, _number, _required, _viewport, _xml
 from .template import Polygon, PrintTemplate
 from .views import DepthSurface
 
 PALETTE = ("#e53935", "#1769c2", "#11804d", "#f59d0a", "#7b46ae", "#795548")
 _MAX_PAINT = 16
-_MEASUREMENT_EPS = 1e-10
+# Decimal rounding in the trusted crane atlas can create a positive-area
+# seam at the common edge of two triangulation atoms of the same layer.
+_ATLAS_SEAM_AREA_MAX = 1e-8  # mm²; not a tolerance for submitted polygons
 
 
 @dataclass(frozen=True)
@@ -34,15 +38,28 @@ class ColorMeasurement:
     inside_area: float
 
 
-def _strictly_convex(polygon: Polygon) -> bool:
-    if len(set(polygon)) != len(polygon) or not contains(polygon, polygon, _MEASUREMENT_EPS):
+def _strictly_convex(exact: tuple[tuple[Decimal, Decimal], ...], polygon: Polygon) -> bool:
+    if len(set(exact)) != len(exact):
         return False
-    # The all-vertices half-plane check above rejects self-crossing stars;
-    # this turn check additionally excludes redundant collinear vertices.
+    # Same local turn direction alone accepts self-crossing stars. Require
+    # every non-edge vertex on the strictly interior side of every edge.
+    vertices = tuple((Fraction(x), Fraction(y)) for x, y in exact)
     turns = [cross(difference(b, a), difference(c, b))
              for a, b, c in zip(polygon, polygon[1:] + polygon[:1], polygon[2:] + polygon[:2], strict=True)]
-    return all(t > AREA_EPS for t in turns) or all(t < -AREA_EPS for t in turns)
-
+    if all(t > AREA_EPS for t in turns):
+        direction = 1
+    elif all(t < -AREA_EPS for t in turns):
+        direction = -1
+    else:
+        return False
+    n = len(vertices)
+    for i, (x, y) in enumerate(vertices):
+        next_i = (i + 1) % n
+        u, v = vertices[next_i]
+        if any(direction * ((u - x) * (q - y) - (v - y) * (p - x)) <= 0
+               for j, (p, q) in enumerate(vertices) if j not in (i, next_i)):
+            return False
+    return True
 
 def parse_paint(data: bytes, template: PrintTemplate) -> tuple[Paint, ...]:
     root = _xml(data)
@@ -74,7 +91,7 @@ def parse_paint(data: bytes, template: PrintTemplate) -> tuple[Paint, ...]:
         if any(not (xmin <= x <= xmax and ymin <= y <= ymax) for x, y in bounds):
             raise SVGError("paint_outside_sheet", "paint polygon leaves the original sheet")
         polygon = tuple((float(x), float(y)) for x, y in bounds)
-        if not _strictly_convex(polygon):
+        if not _strictly_convex(bounds, polygon):
             raise SVGError("invalid_paint_polygon", "paint requires a strictly convex polygon in cyclic order")
         paint.append(Paint(color, polygon))
     if any(area(intersection(a.polygon, b.polygon)) > AREA_EPS for a, b in combinations(paint, 2)):
@@ -82,22 +99,39 @@ def parse_paint(data: bytes, template: PrintTemplate) -> tuple[Paint, ...]:
     return tuple(paint)
 
 
+def _atlas_masks(subject: OpaqueProjection, opaque: tuple[OpaqueProjection, ...]) -> tuple[OpaqueProjection, ...]:
+    masks = []
+    for mask in opaque:
+        if mask.layer == subject.layer and mask.depth.coincides(subject.depth):
+            # Use complete trusted material surfaces, not a submitted clip:
+            # cropping a real layer conflict must not turn it into roundoff.
+            if area(intersection(subject.polygon, mask.polygon)) > _ATLAS_SEAM_AREA_MAX:
+                raise GeometryLimit("overlapping PF06 material atoms need a declared layer order")
+            continue
+        masks.append(mask)
+    return tuple(masks)
+
+
+@cache
+def _crane_masks(surfaces: tuple[DepthSurface, ...]) -> dict[str, tuple[OpaqueProjection, ...]]:
+    opaque = {s.panel: p for s in surfaces if (p := s.opaque_projection()) is not None}
+    return {panel: _atlas_masks(subject, tuple(p for other, p in opaque.items() if other != panel))
+            for panel, subject in opaque.items()}
+
+
 def projected_paint(template: PrintTemplate, paint: tuple[Paint, ...], state: str) -> dict[str, tuple[Polygon, ...]]:
     """Split at U material boundaries, then project and subtract opaque paper."""
     surfaces = template.surfaces(state)
-    depth_surfaces = [s for s in surfaces if isinstance(s, DepthSurface)]
+    depth_surfaces = tuple(s for s in surfaces if isinstance(s, DepthSurface))
     if len(depth_surfaces) != len(surfaces):
         raise ValueError("color evaluation requires an explicit camera depth for each material face")
     panels = {p.id: p.polygon for p in template.panels}
-    opaque: dict[str, OpaqueProjection] = {}
-    for surface in depth_surfaces:
-        if (projection := surface.opaque_projection()) is not None:
-            opaque[surface.panel] = projection
+    masks_by_panel = _crane_masks(depth_surfaces)
     result: defaultdict[str, list[Polygon]] = defaultdict(list)
     for surface in depth_surfaces:
         if not surface.print_visible or surface.depth is None:
             continue
-        masks = tuple(p for panel, p in opaque.items() if panel != surface.panel)
+        masks = masks_by_panel[surface.panel]
         for item in paint:
             on_face = intersection(item.polygon, panels[surface.panel])
             if not on_face:

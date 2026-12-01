@@ -16,6 +16,7 @@ from spatial_harness_bench.paperfold import __main__ as cli
 from spatial_harness_bench.paperfold.pf03_audit import solve as solve_dart
 from spatial_harness_bench.paperfold.pf04_audit import solve as solve_box
 from spatial_harness_bench.paperfold.pf05_audit import solve as solve_gadget
+from spatial_harness_bench.paperfold.pf06_audit import solve as solve_crane
 from spatial_harness_bench.paperfold.pf07_audit import solve as solve_construction
 from spatial_harness_bench.paperfold.reference import solve
 from spatial_harness_bench.paperfold.sandbox import SandboxResult
@@ -140,6 +141,45 @@ class PaperFoldCLITests(TestCase):
                     preview = root / "net.svg"
                     self.assertEqual(cli.main(["preview", *argv, "--state", "net", "--output", str(preview)]), 0)
                     self.assertIn(b'viewBox="0 0 210 64"', preview.read_bytes())
+
+    def test_group_selection_keeps_v0_and_separates_fingerprints(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(cli, "execute", return_value=SandboxResult(answer=b"<bad/>")):
+                for label, expected in (("all", ("pf01", "pf02")), ("pf07,pf03", ("pf07", "pf03")),
+                                        ("spatial", ("pf03", "pf04", "pf05", "pf06", "pf07"))):
+                    with self.subTest(label=label):
+                        folder = root / label
+                        report = cli.run(["fixture"], folder, image="unused", task=label, seed=0, count=1)
+                        self.assertEqual(tuple(row["case"] for row in report["items"]), expected)
+                        manifest = json.loads((folder / "manifest.json").read_bytes())
+                        if label == "all":
+                            self.assertNotIn("verifier_sha256_by_task", manifest)
+                        else:
+                            self.assertEqual(set(manifest["verifier_sha256_by_task"]), set(expected))
+            self.assertEqual(set(cli._task_selection("suite")), set(cli.SUPPORTED_TASKS))
+            with self.assertRaises(ValueError):
+                cli.run(["fixture"], root / "dupe", image="unused", task="pf05,pf05", seed=0)
+            with self.assertRaises(ValueError):
+                cli.run(["fixture"], root / "bad-pairs", image="unused", task="pf05,pf06", seed=0, pairs=1)
+            self.assertFalse((root / "dupe").exists())
+            self.assertFalse((root / "bad-pairs").exists())
+
+    def test_pf06_private_format_and_color_preview(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            public, private = root / "public", root / "private"
+            self.assertEqual(cli.main(["generate", "--task", "pf06", "--seed", "0",
+                                       "--public-dir", str(public), "--private-dir", str(private)]), 0)
+            self.assertEqual(set(p.name for p in public.iterdir()), PUBLIC)
+            paint = root / "answer.svg"
+            paint.write_bytes(solve_crane((public / "task.json").read_bytes()))
+            args = ["--instance", str(private / "instance.json"), "--answer", str(paint)]
+            self.assertEqual(cli.main(["verify", *args, "--output", str(root / "verdict.json")]), 0)
+            verdict = json.loads((root / "verdict.json").read_bytes())
+            self.assertEqual(set(verdict["color_measurements"]), {"petal-back", "final-front", "final-rear"})
+            self.assertEqual(cli.main(["preview", *args, "--state", "closed-base", "--output", str(root / "view.svg")]), 0)
+            self.assertTrue((root / "view.svg").is_file())
 
     def test_verify_does_not_follow_links_or_wait_on_untrusted_nonregular_files(self):
         with TemporaryDirectory() as temp:

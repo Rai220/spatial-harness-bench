@@ -7,7 +7,7 @@ from itertools import combinations
 
 from .depth import nearer_mask, projected_visible_fraction
 from .geometry import AREA_EPS, area, contains, cross, difference, intersection, rectangle, touches_segment, visible_fraction
-from .model import PF03_TASK, PF04_TASK, PF05_TASK, PF07_TASK, Instance, Requirement
+from .model import PF03_TASK, PF04_TASK, PF05_TASK, PF06_TASK, PF07_TASK, Instance, Requirement
 from .svg import PALETTES, Rect, SVGError, parse_answer
 from .template import Point, Surface
 from .views import DepthSurface
@@ -35,6 +35,9 @@ def check_names(task: str | None = None) -> tuple[str, ...]:
         return ("format_valid", "geometry_valid", "position_correct", "seam_position_correct", "seam_tangent_correct")
     if task == PF05_TASK:
         return (*CHECKS[:-2], *(f"visibility_{state}_correct" for state in ("aperture-a", "aperture-b", "reveal")))
+    if task == PF06_TASK:
+        return ("format_valid", "geometry_valid", "color_petal-back_correct", "color_final-front_correct",
+                "color_final-rear_correct")
     if task == PF07_TASK:
         return ("format_valid", "flat_geometry_valid", "cut_lines_correct", "stock_fit_correct", "cut_area_correct",
                 "assembled_dimensions_correct", "seams_and_tabs_correct", "print_correct")
@@ -68,11 +71,13 @@ class Verdict:
     detail: str | None = None
     unassessed: dict[str, str] | None = None
     seam_measurements: dict | None = None
+    color_measurements: dict | None = None
 
     def as_dict(self) -> dict:
         result = asdict(self)
-        if result["seam_measurements"] is None:
-            del result["seam_measurements"]  # Preserve previous result shapes.
+        for optional in ("seam_measurements", "color_measurements"):
+            if result[optional] is None:
+                del result[optional]  # Preserve previous result shapes.
         for item in result["observations"]:
             if item["visibility_roles"] is None:
                 del item["visibility_roles"]  # Legacy observations apply to all three tiles.
@@ -89,6 +94,10 @@ def format_failure(code: str, detail: str, *, task: str | None = None) -> Verdic
 
 
 def verify(instance: Instance, data: bytes | None) -> Verdict:
+    if instance.task == PF06_TASK:
+        from .pf06_grade import verify_crane
+
+        return verify_crane(instance, data)
     if instance.task == PF07_TASK:
         from .pf07_grade import verify_construction
 

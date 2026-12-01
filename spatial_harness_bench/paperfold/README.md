@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks, `pf03`–`pf05` and `pf07` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks and `pf03`–`pf07` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, two PF05 depth/pose, and two PF07 assembly/outline mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, two PF05 depth/pose, three PF06 material/intermediate, and two PF07 assembly/outline mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -404,6 +404,49 @@ starts from 1000 to 1198 in steps of two. The chart is mathematically
 verified for the supplied poses. No physical mock-up or dynamic
 finger-operated folding trajectory has been verified.
 
+## PF06 — color zones across a crane folding sequence
+
+PF06 (schema 10, `crane-v1`) gives the original 200 × 200 mm sheet,
+144 stable material atoms, the relevant charts from eleven completed
+fold groups, and analytic opposite ±100° wing lifts for the last group.
+See [atlas provenance](data/pf06_PROVENANCE.md) for exact extraction and
+MIT notice. The benchmark uses completed atomic groups, not a stretched
+solver mesh or a simulation of the continuous folding path.
+
+One original-side print layer must place four independent colors on the
+two wings, head and tail in the two final cameras. A fifth mark must
+be visible at the petal-back stage and hidden in **both** final views.
+`closed-base` is a second inspectable intermediate checkpoint, not a
+scoring target. Within a pair only the petal mark's requested color
+changes; the final views and all geometry are identical. Neither
+public file discloses which original atom carries a target.
+
+The answer SVG contains 1–16 non-overlapping strictly convex polygons
+with 3–16 cyclic vertices each. The absolute cross product of the
+two successive edges at each corner must exceed 1e-12 mm². Use the
+published palette and the exact 200 mm viewport; no transforms, extra attributes or active
+SVG. Paint can cross material boundaries: the verifier splits it
+according to the actual atlas, projects it and removes nearer opaque
+paper before measuring area. Each specified color must cover ≥98%
+of its target and have ≤2% leakage outside its target, using target
+and visible-ink area as distinct denominators. A color with no target
+in a scored view must be hidden (numerical noise ≤1e-8 mm²).
+
+```bash
+uv run python -m spatial_harness_bench paperfold run --task pf06 --seed 0 --pairs 1 \
+  --image <local-harness-image> --output ./crane-pair -- <harness> <file-agent-flags>
+uv run python -m spatial_harness_bench paperfold preview \
+  --instance ./crane-pair/0001/instance.json --answer ./crane-pair/0001/answer.svg \
+  --state final-front --output ./crane-front.svg
+uv run python -m spatial_harness_bench.paperfold.pf06_audit --output ./crane-audit.json
+```
+
+Five public pair starts (0–8 even) and 100 additional pairs (1000–1198
+even) are audited. This establishes that final-only paint is insufficient
+and tests temporal material identity, not a general folding planner.
+No physical paper prototype, material thickness, or collision-free
+continuous trajectory is certified.
+
 ## PF07 — construct a box on finite stock
 
 PF07 (schema 11, `stock-v1`) supplies an empty stock sheet, outside box
@@ -426,7 +469,8 @@ The passive SVG uses exactly five direct groups:
   is served by exactly one tab. Check contact in the receiving plane,
   contact area from geometry and absence of folded tab overlap.
 - `cuts`: exposed horizontal/vertical line segments, covered once.
-  Order, direction and segmentation are irrelevant. Only annotated
+  Each segment must be longer than 1e-6 mm; order, direction and
+  subdivision into such segments are otherwise irrelevant. Only annotated
   hinges and tab bases may have positive-length flat contact.
 - `ink`: 3 disjoint 1 mm tiles with the colors and roles given in the
   task. Position and side are computed in canonical assembled W.
@@ -453,5 +497,15 @@ stock the cross shape contains a square wider than the sheet and cannot
 fit even after rotation; the belt still passes. This makes shape choice
 matter relative to the fixed cross baseline; it does not prove that
 the belt is the only topology or is globally optimal.
+
+## Run a task group from the common bench CLI
+
+Use `python -m spatial_harness_bench paperfold run` with a single task,
+a comma-separated list (e.g. `pf03,pf04`), `spatial` (PF03–PF07), or
+`suite` (all PaperFold tasks). Legacy `all` still means PF01/PF02 only.
+`--count N` runs N consecutive seeds per selected task; for complete
+pairs in a mixed selection, start with an even seed and use an even
+count. `--pairs N` requires a single paired task. Multi-task manifests
+record a fingerprint for each distinct evaluator.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

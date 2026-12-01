@@ -14,7 +14,7 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 from .geometry import validate_template
-from .model import EDGE_TASK, PAIR_TASKS, PF03_TASK, PF04_TASK, PF05_TASK, PF07_TASK, SUPPORTED_TASKS, TASKS, Instance
+from .model import EDGE_TASK, PAIR_TASKS, PF03_TASK, PF04_TASK, PF05_TASK, PF06_TASK, PF07_TASK, SUPPORTED_TASKS, TASKS, Instance
 from .preview import assembled_svg
 from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
@@ -33,7 +33,7 @@ def _source_fingerprint(*names: str) -> str:
     digest = sha256()
     for name in names:
         digest.update(name.encode("ascii") + b"\0")
-        digest.update(sha256(Path(__file__).with_name(name).read_bytes()).digest())
+        digest.update(sha256((Path(__file__).parent / name).read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -45,6 +45,9 @@ def _verifier_fingerprint(task: str = "all") -> str:
         return _source_fingerprint(*base, "rigid.py", "fold_program.py", "pf04_layout.py", "pf04_task.py", "pf04_grade.py")
     if task == PF05_TASK:
         return _source_fingerprint(*base, "rigid.py", "views.py", "depth.py", "pf05_layout.py", "pf05_task.py")
+    if task == PF06_TASK:
+        return _source_fingerprint(*base, "rigid.py", "views.py", "depth.py", "pf06_layout.py", "pf06_ink.py",
+                                   "pf06_task.py", "pf06_grade.py", "data/pf06_atlas.json")
     if task == PF07_TASK:
         return _source_fingerprint(*base, "rigid.py", "fold_program.py", "pf07_task.py", "pf07_svg.py",
                                    "pf07_flat.py", "pf07_spatial.py", "pf07_grade.py")
@@ -139,6 +142,19 @@ def _id(instance: Instance) -> dict:
             "template": instance.template.id}
 
 
+def _task_selection(selection: str) -> tuple[str, ...]:
+    if selection == "all":
+        return TASKS
+    if selection == "spatial":
+        return PF03_TASK, PF04_TASK, PF05_TASK, PF06_TASK, PF07_TASK
+    if selection == "suite":
+        return SUPPORTED_TASKS
+    selected = tuple(name.strip() for name in selection.split(","))
+    if any(name not in SUPPORTED_TASKS for name in selected) or len(set(selected)) != len(selected):
+        raise ValueError("select an existing PaperFold task, unique comma-separated tasks, all, spatial or suite")
+    return selected
+
+
 def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
         count: int | None = None, pairs: int | None = None,
         timeout: float = 180, network: str = "none", native_agent: str | None = None,
@@ -146,16 +162,17 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
         request_limit: int | None = None, request_limit_exit_code: int | None = None,
         turn_limit: int | None = None, output_token_limit: int | None = None,
         cost_limit_usd: float | None = None) -> dict:
+    variants = _task_selection(task)
     if pairs is not None:
         if count is not None:
             raise ValueError("specify either count or pairs, not both")
-        if task not in PAIR_TASKS or not 1 <= pairs <= MAX_COUNT // 2 or seed % 2:
+        if len(variants) != 1 or variants[0] not in PAIR_TASKS or not 1 <= pairs <= MAX_COUNT // 2 or seed % 2:
             raise ValueError(f"pairs requires a paired task, an even seed and 1–{MAX_COUNT // 2} pairs")
         count = 2 * pairs
     count = 1 if count is None else count
     check_seed(seed, count)
-    if task not in (*SUPPORTED_TASKS, "all") or not command or not image:
-        raise ValueError("select a PaperFold task, Docker image, and harness command")
+    if not command or not image:
+        raise ValueError("select a Docker image and harness command")
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
     if any(value is not None and value < 1 for value in (request_limit, turn_limit, output_token_limit)):
@@ -164,13 +181,15 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
         raise ValueError("declared cost limit must be positive and finite")
     if request_limit_exit_code is not None and (request_limit is None or not 3 <= request_limit_exit_code <= 124):
         raise ValueError("request-limit exit code requires --request-limit and must be in [3, 124]")
-    variants = TASKS if task == "all" else (task,)
+    by_task = {variant: _verifier_fingerprint(variant) for variant in variants}
+    fingerprint = (next(iter(by_task.values())) if len(set(by_task.values())) == 1
+                   else sha256(_json_bytes(by_task)).hexdigest())
     manifest = {
         "schema_version": RESULT_SCHEMA, "task": "paperfold-v0", "case": task, "seed": seed,
         "count_per_task": count, "pair_count": pairs, "planned": len(variants) * count,
         "completed": 0, "items": [], "argv": list(command), "native_agent": native_agent, "model_id": model_id,
         "harness_version": harness_version, "provider_label": provider_label, "requested_image": image,
-        "network": network, "verifier_sha256": _verifier_fingerprint(task),
+        "network": network, "verifier_sha256": fingerprint,
         "runner_sha256": _source_fingerprint("__main__.py", "sandbox.py"), "budget_policy": BUDGET_POLICY,
         "limits": {
             "sandbox": {"worker_seconds": timeout, "memory": MEMORY_LIMIT, "memory_with_swap": MEMORY_LIMIT,
@@ -180,6 +199,8 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
                                  "request_limit_exit_code": request_limit_exit_code},
         },
     }
+    if len(set(by_task.values())) > 1:
+        manifest["verifier_sha256_by_task"] = by_task
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     manifest_path = output / "manifest.json"
     _publish_json(manifest_path, manifest)
@@ -281,12 +302,14 @@ def main(argv: list[str] | None = None) -> int:
     preview = commands.add_parser("preview", help="render an assembled view, never used for scoring")
     preview.add_argument("--instance", type=Path, required=True)
     preview.add_argument("--answer", type=Path, required=True)
-    preview.add_argument("--state", choices=("closed", "open", "top", "bottom", "seam", "aperture-a", "aperture-b", "reveal", "net"), required=True)
+    preview.add_argument("--state", choices=("closed", "open", "top", "bottom", "seam", "aperture-a",
+                                           "aperture-b", "reveal", "net", "petal-back", "closed-base",
+                                           "final-front", "final-rear"), required=True)
     preview.add_argument("--output", type=Path, required=True)
 
     batch = commands.add_parser("run", help="evaluate a file-capable harness in fresh containers")
-    batch.add_argument("--task", choices=(*SUPPORTED_TASKS, "all"), required=True,
-                       help="'all' runs the calibrated V0 tasks (pf01 and pf02); experimental variants are opt-in")
+    batch.add_argument("--task", required=True, help="one task, a comma-separated list, all (V0 pf01/pf02), "
+                                                     "spatial (pf03–pf07), or suite (all PaperFold tasks)")
     batch.add_argument("--seed", type=int)
     size = batch.add_mutually_exclusive_group()
     size.add_argument("--count", type=int, help="number of consecutive cases (default: 1)")
@@ -328,6 +351,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "preview":
                 if data is None:
                     raise ValueError("preview requires answer.svg")
+                if instance.task == PF06_TASK:
+                    from .pf06_grade import preview_crane
+
+                    _write(args.output, preview_crane(instance, data, args.state))
+                    return 0
                 if instance.task == PF07_TASK:
                     from .pf07_grade import preview_construction
 
@@ -352,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         if seed is None:
             # Align randomly selected starts for paired experiments: two
             # arms for a window pair, or eight cases for an edge block.
-            alignment = (3 if args.task == EDGE_TASK else 1) if args.pairs is not None else 0
+            alignment = (3 if args.task.strip() == EDGE_TASK else 1) if args.pairs is not None else 0
             seed = randbits(62 - alignment) << alignment
         report = run(command, args.output, image=args.image, task=args.task, seed=seed, count=args.count,
                      pairs=args.pairs,

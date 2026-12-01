@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .template import Bounds, ENVELOPE_V1, Point, PrintTemplate
+from .template import Bounds, ENVELOPE_V1, Point, Polygon, PrintTemplate
 
 TASKS = ("pf01", "pf02")  # Stable, calibrated V0 suite.
 WINDOW_TASK = "pf02-window"
@@ -15,8 +15,9 @@ CONTRAST_TASK = "pf02-contrast"
 PF03_TASK = "pf03"
 PF04_TASK = "pf04"
 PF05_TASK = "pf05"
+PF06_TASK = "pf06"
 PF07_TASK = "pf07"
-PAIR_TASKS = (WINDOW_TASK, EDGE_TASK, BAND_TASK, AREA_TASK, CONTRAST_TASK, PF05_TASK)
+PAIR_TASKS = (WINDOW_TASK, EDGE_TASK, BAND_TASK, AREA_TASK, CONTRAST_TASK, PF05_TASK, PF06_TASK)
 SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS, PF03_TASK, PF04_TASK, PF07_TASK)
 SCHEMA_VERSION = 1
 WINDOW_SCHEMA_VERSION = 2
@@ -27,6 +28,7 @@ CONTRAST_SCHEMA_VERSION = 6
 PF03_SCHEMA_VERSION = 7
 PF04_SCHEMA_VERSION = 8
 PF05_SCHEMA_VERSION = 9
+PF06_SCHEMA_VERSION = 10
 PF07_SCHEMA_VERSION = 11
 
 
@@ -70,6 +72,14 @@ class BoxRequirement:
 
 
 @dataclass(frozen=True)
+class ColorTarget:
+    state: str
+    part: str
+    color: str
+    polygon_V: Polygon
+
+
+@dataclass(frozen=True)
 class Instance:
     task: str
     seed: int
@@ -78,6 +88,7 @@ class Instance:
     tolerances: Tolerances = field(default_factory=Tolerances)
     seam: SeamRequirement | None = None
     construction: BoxRequirement | None = None
+    color_targets: tuple[ColorTarget, ...] = ()
 
     @property
     def markers(self) -> tuple[str, ...]:

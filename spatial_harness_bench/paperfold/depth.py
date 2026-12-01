@@ -24,6 +24,10 @@ class DepthPlane:
     def at(self, point: Point) -> float:
         return self.x * point[0] + self.y * point[1] + self.constant
 
+    def coincides(self, other: DepthPlane) -> bool:
+        delta = self.minus(other)
+        return max(abs(delta.x), abs(delta.y)) <= _SLOPE_EPS and abs(delta.constant) <= _DEPTH_EPS
+
     def minus(self, other: DepthPlane) -> DepthPlane:
         return DepthPlane(self.x - other.x, self.y - other.y, self.constant - other.constant)
 
@@ -55,13 +59,13 @@ def nearer_mask(clipped: Polygon, depth: DepthPlane, layer: int, mask: OpaquePro
     overlap = intersection(clipped, mask.polygon)
     if not overlap:
         return ()
-    delta = mask.depth.minus(depth)
     # Classify planes, not the size of a submitted overlap: a thin sliver
     # along the intersection of two different planes is not a layer tie.
-    if max(abs(delta.x), abs(delta.y)) <= _SLOPE_EPS and abs(delta.constant) <= _DEPTH_EPS:
+    if mask.depth.coincides(depth):
         if mask.layer == layer:
             raise GeometryLimit("coincident material needs a declared layer order")
         return overlap if mask.layer > layer else ()
+    delta = mask.depth.minus(depth)
     values = tuple(delta.at(p) for p in overlap)
     positive = _positive_polygon(overlap, values)
     return positive if area(positive) > AREA_EPS else ()

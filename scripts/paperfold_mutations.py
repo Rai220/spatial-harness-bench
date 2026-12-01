@@ -23,6 +23,7 @@ PF04_UNIT = "test_paperfold_pf04_geometry.py"
 PF05_LAYOUT_UNIT = "test_paperfold_pf05_layout.py"
 DEPTH_UNIT = "test_paperfold_depth.py"
 PF06_LAYOUT_UNIT = "test_paperfold_pf06_layout.py"
+PF06_TASK_UNIT = "test_paperfold_pf06_task.py"
 PF07_FLAT_UNIT = "test_paperfold_pf07_flat.py"
 PF07_SPATIAL_UNIT = "test_paperfold_pf07_spatial.py"
 
@@ -189,6 +190,14 @@ PF06_LAYOUT_MUTATIONS = {
 }
 
 
+PF06_TASK_MUTATIONS = {
+    "pf06_accept_leakage_in_intermediate": (
+        "pf06_grade.py", "if m.leakage > LEAKAGE_MAX + 1e-9:", "if False:",
+        "test_oversized_intermediate_patch_fails_leakage_without_harming_final_views",
+    ),
+}
+
+
 def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
@@ -201,7 +210,7 @@ def run() -> dict:
     groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS),
               (PF03_UNIT, PF03_MUTATIONS), (PF04_UNIT, PF04_MUTATIONS),
               (PF05_LAYOUT_UNIT, PF05_LAYOUT_MUTATIONS), (DEPTH_UNIT, DEPTH_MUTATIONS),
-              (PF06_LAYOUT_UNIT, PF06_LAYOUT_MUTATIONS),
+              (PF06_LAYOUT_UNIT, PF06_LAYOUT_MUTATIONS), (PF06_TASK_UNIT, PF06_TASK_MUTATIONS),
               (PF07_FLAT_UNIT, PF07_FLAT_MUTATIONS), (PF07_SPATIAL_UNIT, PF07_SPATIAL_MUTATIONS))
     targets = [(unit, name, mutation) for unit, group in groups for name, mutation in group.items()]
     for unit, name, (file, old, new, selector) in targets:

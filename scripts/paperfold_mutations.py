@@ -107,6 +107,15 @@ BAND_MUTATIONS = {
 
 
 PF03_MUTATIONS = {
+    "pf03_both_sides_show_print": (
+        "views.py", "_dot(self.toward_camera, pose.z) > _VIEW_EPS",
+        "abs(_dot(self.toward_camera, pose.z)) > _VIEW_EPS",
+        "test_literal_dart_material_and_final_layers",
+    ),
+    "pf03_keep_top_stack_in_bottom_camera": (
+        "pf03_layout.py", "(_BOTTOM, _TOP_ORDER[::-1])", "(_BOTTOM, _TOP_ORDER)",
+        "test_literal_dart_material_and_final_layers",
+    ),
     "pf03_frozen_world_axis": (
         "fold_program.py", "world[joint.parent].compose(local[joint.child])",
         "local[joint.child].compose(world[joint.parent])",

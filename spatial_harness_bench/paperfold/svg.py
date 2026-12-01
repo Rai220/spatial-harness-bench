@@ -10,7 +10,7 @@ from typing import NoReturn
 from xml.parsers import expat
 
 from .model import Tolerances
-from .template import Point, Polygon, Template
+from .template import Point, Polygon, PrintTemplate
 
 SVG_NS = "http://www.w3.org/2000/svg"
 MAX_SVG_BYTES = 16 * 1024
@@ -132,12 +132,12 @@ def _number(token: str) -> Decimal:
     return Decimal(token)
 
 
-def _viewport(template: Template) -> tuple[float, float, float, float]:
+def _viewport(template: PrintTemplate) -> tuple[float, float, float, float]:
     left, top, right, bottom = template.print_bounds
     return left, top, right - left, bottom - top
 
 
-def parse_answer(data: bytes, template: Template, markers: tuple[str, ...], tolerances: Tolerances) -> dict[str, dict[str, Rect]]:
+def parse_answer(data: bytes, template: PrintTemplate, markers: tuple[str, ...], tolerances: Tolerances) -> dict[str, dict[str, Rect]]:
     """Return canonical marker/role order, independent of XML serialization order.
 
     Panel containment, hinge crossings and inter-tile overlap are physical
@@ -191,7 +191,7 @@ def parse_answer(data: bytes, template: Template, markers: tuple[str, ...], tole
     return {marker: parsed[marker] for marker in sorted(parsed)}
 
 
-def encode_answer(template: Template, markers: dict[str, dict[str, Rect]]) -> bytes:
+def encode_answer(template: PrintTemplate, markers: dict[str, dict[str, Rect]]) -> bytes:
     """Serialize trusted marker rectangles as a standalone SVG print layer."""
     viewport = _viewport(template)
     root = ET.Element(

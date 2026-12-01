@@ -14,12 +14,12 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 from .geometry import validate_template
-from .model import EDGE_TASK, PAIR_TASKS, SUPPORTED_TASKS, TASKS, Instance
+from .model import EDGE_TASK, PAIR_TASKS, PF03_TASK, SUPPORTED_TASKS, TASKS, Instance
 from .preview import assembled_svg
 from .sandbox import CPU_LIMIT, FILE_LIMIT_BYTES, MEMORY_LIMIT, PID_LIMIT, execute
 from .task import instance_json, load_instance, make_instance, public_files
 from .template import ENVELOPE_V1
-from .verifier import CHECKS, format_failure, verify
+from .verifier import check_names, format_failure, verify
 
 MAX_COUNT = 100
 MAX_SEED = (1 << 63) - 1
@@ -37,8 +37,11 @@ def _source_fingerprint(*names: str) -> str:
     return digest.hexdigest()
 
 
-def _verifier_fingerprint() -> str:
-    return _source_fingerprint("geometry.py", "model.py", "svg.py", "task.py", "template.py", "verifier.py")
+def _verifier_fingerprint(task: str = "all") -> str:
+    base = ("geometry.py", "model.py", "svg.py", "task.py", "template.py", "verifier.py")
+    if task == PF03_TASK:
+        return _source_fingerprint(*base, "rigid.py", "fold_program.py", "views.py", "pf03_layout.py", "pf03_task.py")
+    return _source_fingerprint(*base)
 
 
 def _read(path: Path, limit: int) -> bytes:
@@ -160,7 +163,7 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
         "count_per_task": count, "pair_count": pairs, "planned": len(variants) * count,
         "completed": 0, "items": [], "argv": list(command), "native_agent": native_agent, "model_id": model_id,
         "harness_version": harness_version, "provider_label": provider_label, "requested_image": image,
-        "network": network, "verifier_sha256": _verifier_fingerprint(),
+        "network": network, "verifier_sha256": _verifier_fingerprint(task),
         "runner_sha256": _source_fingerprint("__main__.py", "sandbox.py"), "budget_policy": BUDGET_POLICY,
         "limits": {
             "sandbox": {"worker_seconds": timeout, "memory": MEMORY_LIMIT, "memory_with_swap": MEMORY_LIMIT,
@@ -225,7 +228,7 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
                         "not_a_score_override": True, "verdict": verify(instance, answer.answer).as_dict(),
                     }
             if "checks" not in row:
-                checks: dict[str, bool | None] = dict.fromkeys(CHECKS)
+                checks: dict[str, bool | None] = dict.fromkeys(check_names(variant))
                 if row["code"] in ("missing_artifact", "invalid_artifact"):
                     checks["format_valid"] = False
                 row.update(checks=checks,
@@ -271,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     preview = commands.add_parser("preview", help="render an assembled view, never used for scoring")
     preview.add_argument("--instance", type=Path, required=True)
     preview.add_argument("--answer", type=Path, required=True)
-    preview.add_argument("--state", choices=("closed", "open"), required=True)
+    preview.add_argument("--state", choices=("closed", "open", "top", "bottom"), required=True)
     preview.add_argument("--output", type=Path, required=True)
 
     batch = commands.add_parser("run", help="evaluate a file-capable harness in fresh containers")
@@ -312,12 +315,14 @@ def main(argv: list[str] | None = None) -> int:
             except InvalidAnswer as exc:
                 if args.action == "preview":
                     raise
-                verdict = format_failure("invalid_artifact", str(exc))
+                verdict = format_failure("invalid_artifact", str(exc), task=instance.task)
                 _json(args.output, {**_id(instance), **verdict.as_dict()})
                 return 1
             if args.action == "preview":
                 if data is None:
                     raise ValueError("preview requires answer.svg")
+                if f"visibility_{args.state}_correct" not in check_names(instance.task):
+                    raise ValueError("view is unavailable for this task")
                 _write(args.output, assembled_svg(instance, data, args.state))
                 return 0
             verdict = verify(instance, data)

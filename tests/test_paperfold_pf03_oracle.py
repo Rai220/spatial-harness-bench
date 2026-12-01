@@ -1,11 +1,14 @@
 """Literal geometric controls for the PF03 fixed folding program."""
 
+from itertools import combinations
 import json
 from math import sqrt
 from pathlib import Path
 import unittest
 
 from spatial_harness_bench.paperfold.fold_program import FoldProgram, FoldStep, Hinge
+from spatial_harness_bench.paperfold.geometry import area, contains, intersection, rectangle
+from spatial_harness_bench.paperfold.pf03_layout import DART
 from spatial_harness_bench.paperfold.rigid import Rigid, rotation_about
 
 FIXTURE = Path(__file__).parent / "fixtures/paperfold/pf03/nested_hinge.json"
@@ -80,3 +83,34 @@ class TestPF03NestedHinge(unittest.TestCase):
         for command in (FoldStep("missing", 90), FoldStep("body", 90), FoldStep("tip", float("nan"))):
             with self.subTest(command=command), self.assertRaises(ValueError):
                 self.program.trace((command,))
+
+    def test_literal_dart_material_and_final_layers(self):
+        sheet = rectangle((-48, 0, 48, 120))
+        self.assertEqual(len(DART.panels), 6)
+        self.assertAlmostEqual(sum(area(panel.polygon) for panel in DART.panels), 96 * 120)
+        for panel in DART.panels:
+            self.assertTrue(contains(sheet, panel.polygon))
+        for a, b in combinations(DART.panels, 2):
+            self.assertAlmostEqual(area(intersection(a.polygon, b.polygon)), 0)
+        panels = {p.id: p for p in DART.panels}
+        spec = DART.public_fold_spec()
+        for joint in spec["hinges"]:
+            shared = tuple(tuple(endpoint[:2]) for endpoint in (joint["start"], joint["end"]))
+            self.assertEqual(panels[joint["child"]].hinge, shared)
+            self.assertTrue(contains(panels[joint["parent"]].polygon, shared))
+
+        expected = {
+            ("top", "left-wing"): ((-30, 64), (-1096 / 61, 4170 / 61), True),
+            ("bottom", "right-nose"): ((38, 5), (-6533 / 305, 9694 / 305), True),
+            ("bottom", "left-wing"): ((-30, 64), (1096 / 61, 4170 / 61), False),
+            ("top", "right-nose"): ((38, 5), (6533 / 305, 9694 / 305), False),
+        }
+        for (view, panel), (point, v, printed) in expected.items():
+            with self.subTest(view=view, panel=panel):
+                surface = next(s for s in DART.surfaces(view) if s.panel == panel)
+                self.assert_vector(surface.projection.point(point), v)
+                self.assertEqual(surface.print_visible, printed)
+        for side in ("left", "right"):
+            layers = {v: [s.panel for s in DART.surfaces(v)] for v in ("top", "bottom")}
+            self.assertLess(layers["top"].index(f"{side}-nose"), layers["top"].index(f"{side}-wing"))
+            self.assertGreater(layers["bottom"].index(f"{side}-nose"), layers["bottom"].index(f"{side}-wing"))

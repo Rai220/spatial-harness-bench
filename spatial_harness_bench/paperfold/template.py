@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Protocol
 
 type Point = tuple[float, float]
 type Polygon = tuple[Point, ...]
@@ -84,6 +85,24 @@ class Surface:
     projection: Affine
     polygon: Polygon
     print_visible: bool
+
+
+class PrintTemplate(Protocol):
+    """Geometry needed by the shared print-layer parser and verifier."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def panels(self) -> tuple[Panel, ...]: ...
+
+    @property
+    def print_bounds(self) -> Bounds: ...
+
+    @property
+    def view_bounds(self) -> Bounds: ...
+
+    def surfaces(self, state_id: str) -> tuple[Surface, ...]: ...
 
 
 @dataclass(frozen=True)

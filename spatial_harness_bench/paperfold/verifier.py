@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from itertools import combinations
 
 from .geometry import AREA_EPS, area, contains, cross, difference, intersection, rectangle, touches_segment, visible_fraction
-from .model import Instance, Requirement
+from .model import PF03_TASK, Instance, Requirement
 from .svg import PALETTES, Rect, SVGError, parse_answer
 from .template import Point, Surface
 
@@ -24,6 +24,12 @@ CHECKS = (
 )
 FRACTION_EPS = 1e-9
 COMPARE_EPS = 1e-10
+
+
+def check_names(task: str | None = None) -> tuple[str, ...]:
+    if task == PF03_TASK:
+        return (*CHECKS[:-2], "visibility_top_correct", "visibility_bottom_correct")
+    return CHECKS
 
 
 @dataclass(frozen=True)
@@ -63,8 +69,8 @@ class Verdict:
                 "code": self.codes[0] if self.codes else "accepted"}
 
 
-def format_failure(code: str, detail: str) -> Verdict:
-    checks: dict[str, bool | None] = dict.fromkeys(CHECKS)
+def format_failure(code: str, detail: str, *, task: str | None = None) -> Verdict:
+    checks: dict[str, bool | None] = dict.fromkeys(check_names(task))
     checks["format_valid"] = False
     return Verdict(False, checks, (code,), detail=detail,
                    unassessed={k: "unreadable_answer" for k in CHECKS if k != "format_valid"})
@@ -72,11 +78,11 @@ def format_failure(code: str, detail: str) -> Verdict:
 
 def verify(instance: Instance, data: bytes | None) -> Verdict:
     if data is None:
-        return format_failure("missing_answer", "Submit answer.svg using the published SVG subset.")
+        return format_failure("missing_answer", "Submit answer.svg using the published SVG subset.", task=instance.task)
     try:
         markers = parse_answer(data, instance.template, instance.markers, instance.tolerances)
     except SVGError as exc:
-        return format_failure(exc.code, str(exc))
+        return format_failure(exc.code, str(exc), task=instance.task)
     return evaluate(instance, markers)
 
 
@@ -170,9 +176,10 @@ def _observe(instance: Instance, requirement: Requirement, tiles: dict[str, Rect
 def evaluate(instance: Instance, markers: Layer) -> Verdict:
     """Grade a normalized layer. Reframed internal fixtures bypass SVG parsing here."""
     if set(markers) != set(instance.markers) or any(set(markers[key]) != set(PALETTES[key]) for key in markers):
-        return format_failure("unexpected_marker", "The submission must contain exactly the requested markers.")
+        return format_failure("unexpected_marker", "The submission must contain exactly the requested markers.",
+                              task=instance.task)
     owners, geometry_codes = _locate(instance, markers)
-    checks: dict[str, bool | None] = dict.fromkeys(CHECKS)
+    checks: dict[str, bool | None] = dict.fromkeys(check_names(instance.task))
     checks.update(format_valid=True, geometry_valid=not geometry_codes)
     if geometry_codes:
         return Verdict(False, checks, geometry_codes,

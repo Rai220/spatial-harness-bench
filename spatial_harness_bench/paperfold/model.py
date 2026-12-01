@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .template import Bounds, ENVELOPE_V1, Point, Template
+from .template import Bounds, ENVELOPE_V1, Point, PrintTemplate
 
 TASKS = ("pf01", "pf02")  # Stable, calibrated V0 suite.
 WINDOW_TASK = "pf02-window"
@@ -13,13 +13,15 @@ BAND_TASK = "pf02-band"
 AREA_TASK = "pf02-area"
 CONTRAST_TASK = "pf02-contrast"
 PAIR_TASKS = (WINDOW_TASK, EDGE_TASK, BAND_TASK, AREA_TASK, CONTRAST_TASK)
-SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS)
+PF03_TASK = "pf03"
+SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS, PF03_TASK)
 SCHEMA_VERSION = 1
 WINDOW_SCHEMA_VERSION = 2
 EDGE_SCHEMA_VERSION = 3
 BAND_SCHEMA_VERSION = 4
 AREA_SCHEMA_VERSION = 5
 CONTRAST_SCHEMA_VERSION = 6
+PF03_SCHEMA_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ class Instance:
     task: str
     seed: int
     requirements: tuple[Requirement, ...]
-    template: Template = ENVELOPE_V1
+    template: PrintTemplate = ENVELOPE_V1
     tolerances: Tolerances = field(default_factory=Tolerances)
 
     @property

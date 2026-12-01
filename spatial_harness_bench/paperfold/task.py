@@ -21,6 +21,8 @@ from .model import (
     CONTRAST_TASK,
     EDGE_SCHEMA_VERSION,
     EDGE_TASK,
+    PF03_SCHEMA_VERSION,
+    PF03_TASK,
     SCHEMA_VERSION,
     SUPPORTED_TASKS,
     WINDOW_SCHEMA_VERSION,
@@ -29,6 +31,8 @@ from .model import (
     Requirement,
     Tolerances,
 )
+from .pf03_layout import DART
+from .pf03_task import dart_prompt, dart_spec, make_dart_instance
 from .svg import MAX_SVG_BYTES, PALETTES
 from .template import (
     AREA_TEMPLATE_ID,
@@ -37,6 +41,7 @@ from .template import (
     ENVELOPE_V1,
     Bounds,
     Point,
+    Template,
     area_depths,
     area_template,
     contrast_depths,
@@ -175,6 +180,8 @@ def _contrast_instance(seed: int) -> Instance:
 
 
 def _schema_version(task: str) -> int:
+    if task == PF03_TASK:
+        return PF03_SCHEMA_VERSION
     if task == CONTRAST_TASK:
         return CONTRAST_SCHEMA_VERSION
     if task == AREA_TASK:
@@ -192,6 +199,8 @@ def make_instance(task: str, seed: int) -> Instance:
         raise ValueError(f"unknown PaperFold task: {task!r}")
     if not _seed_ok(seed):
         raise ValueError("seed must be a nonnegative signed 64-bit integer")
+    if task == PF03_TASK:
+        return make_dart_instance(seed)
     if task == WINDOW_TASK:
         return _window_instance(seed)
     if task == EDGE_TASK:
@@ -247,6 +256,17 @@ def _requirements(instance: Instance) -> list[dict]:
 def _public_spec(instance: Instance) -> dict:
     template = instance.template
     xmin, ymin, xmax, ymax = template.print_bounds
+    answer = {"file": "answer.svg", "units": "mm", "viewBox": (xmin, ymin, xmax - xmin, ymax - ymin),
+                   "width": f"{xmax - xmin:g}mm", "height": f"{ymax - ymin:g}mm",
+                   "tile_size_mm": instance.tolerances.tile_size,
+                   "tile_size_tolerance_mm": instance.tolerances.tile_tolerance,
+                   "position_tolerance_mm": instance.tolerances.position,
+                   "axis_tolerance_mm": instance.tolerances.axis,
+                   "max_bytes": MAX_SVG_BYTES, "palettes": {m: PALETTES[m] for m in instance.markers}}
+    if instance.task == PF03_TASK:
+        return dart_spec(instance, _requirements(instance), answer, PF03_SCHEMA_VERSION)
+    if not isinstance(template, Template):
+        raise ValueError("envelope task requires an envelope template")
     return {
         "task": instance.task,
         "schema_version": _schema_version(instance.task),
@@ -266,13 +286,7 @@ def _public_spec(instance: Instance) -> dict:
         "visibility": {"minimum_visible": instance.tolerances.minimum_visible,
                        "maximum_hidden": instance.tolerances.maximum_hidden,
                        "paper_opaque_on_both_sides": True},
-        "answer": {"file": "answer.svg", "units": "mm", "viewBox": (xmin, ymin, xmax - xmin, ymax - ymin),
-                   "width": f"{xmax - xmin:g}mm", "height": f"{ymax - ymin:g}mm",
-                   "tile_size_mm": instance.tolerances.tile_size,
-                   "tile_size_tolerance_mm": instance.tolerances.tile_tolerance,
-                   "position_tolerance_mm": instance.tolerances.position,
-                   "axis_tolerance_mm": instance.tolerances.axis,
-                   "max_bytes": MAX_SVG_BYTES, "palettes": {m: PALETTES[m] for m in instance.markers}},
+        "answer": answer,
     }
 
 
@@ -281,6 +295,8 @@ def _points(values: tuple[float, ...]) -> str:
 
 
 def _prompt(spec: dict) -> str:
+    if spec["task"] == PF03_TASK:
+        return _finish_prompt(dart_prompt(spec), spec, "Anchor", "")
     answer = spec["answer"]
     camera = spec["camera"]
     a, b, c, d, tx, ty = (camera["unfolded_U_to_V"][key] for key in ("a", "b", "c", "d", "tx", "ty"))
@@ -328,6 +344,11 @@ def _prompt(spec: dict) -> str:
                      "tile edges may lie outside it. There is no outside tolerance for the window.")
     position_target = "An exact anchor" if has_window else "Anchor"
     visibility_prefix = "Default visibility rule: " if spec["task"] in _FRACTION_TASKS else ""
+    return _finish_prompt(lines, spec, position_target, visibility_prefix)
+
+
+def _finish_prompt(lines: list[str], spec: dict, position_target: str, visibility_prefix: str) -> str:
+    answer = spec["answer"]
     lines.extend((
         f"{position_target} and both offsets must match each component within ±{answer['position_tolerance_mm']:.2f} mm "
         f"and ±{answer['axis_tolerance_mm']:.2f} mm respectively; no mirroring or degenerate basis.",
@@ -381,6 +402,8 @@ def public_files(instance: Instance) -> dict[str, bytes]:
 
 
 def _template_id(task: str) -> str:
+    if task == PF03_TASK:
+        return DART.id
     if task == CONTRAST_TASK:
         return CONTRAST_TEMPLATE_ID
     if task == AREA_TASK:
@@ -391,11 +414,14 @@ def _template_id(task: str) -> str:
 def instance_json(instance: Instance) -> bytes:
     """Serialize the private instance with the task-specific requirement schema."""
     slanted = instance.task in _SLANTED_TASKS
-    if instance.tolerances != Tolerances() or (not slanted and instance.template != ENVELOPE_V1):
+    expected_template = DART if instance.task == PF03_TASK else ENVELOPE_V1
+    if instance.tolerances != Tolerances() or (not slanted and instance.template != expected_template):
         raise ValueError(f"private wire format supports {_template_id(instance.task)} with fixed tolerances")
     spec = {"schema_version": _schema_version(instance.task), "template_version": instance.template.id,
             "task": instance.task, "seed": instance.seed, "requirements": _requirements(instance)}
     if slanted:
+        if not isinstance(instance.template, Template):
+            raise ValueError("slanted envelope task requires an envelope template")
         depths = {AREA_TASK: area_depths, CONTRAST_TASK: contrast_depths}.get(instance.task, edge_depths)
         spec["top_tip_depths"] = depths(instance.template)
     payload = _json(spec)
@@ -448,6 +474,11 @@ def load_instance(data: bytes) -> Instance:
             or not _seed_ok(spec["seed"])
         ):
             raise ValueError("invalid private instance header")
+        if task == PF03_TASK:
+            case = make_dart_instance(spec["seed"])
+            if _json(spec["requirements"]) != _json(_requirements(case)):
+                raise ValueError("PF03 private requirements do not match the seed")
+            return case
         template = ENVELOPE_V1
         if slanted:
             depths = spec["top_tip_depths"]

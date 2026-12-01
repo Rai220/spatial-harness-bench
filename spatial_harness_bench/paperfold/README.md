@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks and `pf03` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast and two PF03 hinge-foundation mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast and four PF03 spatial mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -281,5 +281,44 @@ uv run python -m spatial_harness_bench.paperfold run --task pf02-contrast \
   --seed 0 --pairs 1 --image <local-harness-image> --output ./contrast-pair \
   -- <harness> <file-agent-flags>
 ```
+
+## PF03 — mark a fixed folded dart
+
+PF03 is an opt-in spatial inverse-decoration task (task/instance schema 7,
+template `dart-v1`). The agent receives one 96 × 120 mm flat sheet and its
+five directed creases, nested fold operations, two orthographic cameras, and
+the goals. The fold operations set signed absolute angles relative to rest;
+a hinge moves with its parent. No composed material-to-view transform or
+witness print location is supplied. Left and right are relative to the
+dart, not to the current camera. Its silhouette uses six convex facets of
+one sheet, not disconnected pieces.
+
+The same print layer must show marker A on the upper wing in `top` and
+marker B on the visible nose flap in `bottom` with the requested target
+position and both displacements. In the other view each marker is hidden.
+The printed side follows the oriented normal; both sides are opaque.
+Where a nose underfold and its wing coincide, the declared material stack
+is used, and its order reverses between cameras. This is a fixed idealized
+zero-thickness fold; there is no aerodynamic or continuous-collision
+evaluation. PF03 still uses the documented three-rectangle-per-marker
+SVG subset, with `viewBox="-48 0 96 120"` and 96 mm × 120 mm dimensions.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold run --task pf03 --seed 0 \
+  --image <local-harness-image> --output ./dart-run -- <harness> <file-agent-flags>
+uv run python -m spatial_harness_bench.paperfold preview \
+  --instance ./dart-run/0001/instance.json --answer ./dart-run/0001/answer.svg \
+  --state bottom --output ./dart-bottom.svg
+uv run python -m spatial_harness_bench.paperfold.pf03_audit --output ./dart-audit.json
+```
+
+The audit accepts five public seeds (0–4) and 100 further deterministic
+examples (1000–1099) by an independent rational inverse. Both the
+nose-reflection omission and choosing the opposite wing fail the covered
+cases. The fixed template itself has a closed-form solution: a pass is
+not evidence of a general-purpose method for arbitrary fold sequences.
+The separate literal kinematic fixture distinguishes a wrong matrix
+composition from a chronological reordering that changes a checkpoint
+but leaves the same final local angles.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

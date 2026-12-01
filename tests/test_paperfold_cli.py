@@ -13,6 +13,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from spatial_harness_bench.paperfold import __main__ as cli
+from spatial_harness_bench.paperfold.pf03_audit import solve as solve_dart
 from spatial_harness_bench.paperfold.reference import solve
 from spatial_harness_bench.paperfold.sandbox import SandboxResult
 from spatial_harness_bench.paperfold.task import make_instance
@@ -46,6 +47,33 @@ class PaperFoldCLITests(TestCase):
             (public / "answer.svg").unlink()
             self.assertEqual(cli.main([*args, "--output", str(d / "missing.json")]), 1)
             self.assertEqual(json.loads((d / "missing.json").read_text())["code"], "missing_answer")
+
+    def test_pf03_public_files_and_distinct_views_through_cli(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            public, private = root / "public", root / "private"
+            self.assertEqual(cli.main(["generate", "--task", "pf03", "--seed", "0",
+                                       "--public-dir", str(public), "--private-dir", str(private)]), 0)
+            self.assertEqual(set(p.name for p in public.iterdir()), PUBLIC)
+            answer = solve_dart((public / "task.json").read_bytes())
+            path = root / "answer.svg"
+            path.write_bytes(answer)
+            files = ["--instance", str(private / "instance.json"), "--answer", str(path)]
+            self.assertEqual(cli.main(["verify", *files, "--output", str(root / "verdict.json")]), 0)
+            checks = json.loads((root / "verdict.json").read_bytes())["checks"]
+            self.assertTrue(checks["visibility_top_correct"] and checks["visibility_bottom_correct"])
+            self.assertNotIn("visibility_closed_correct", checks)
+            for view, expected, hidden in (("top", b"#e53935", b"#8e24aa"), ("bottom", b"#8e24aa", b"#e53935")):
+                out = root / f"{view}.svg"
+                self.assertEqual(cli.main(["preview", *files, "--state", view, "--output", str(out)]), 0)
+                self.assertIn(expected, out.read_bytes())
+                self.assertNotIn(hidden, out.read_bytes())
+            with patch.object(cli, "execute", return_value=SandboxResult(answer=answer, returncode=0)) as worker:
+                report = cli.run(["fixture"], root / "run", image="local", task="pf03", seed=0)
+                self.assertEqual(report["passed"], 1)
+                self.assertEqual(set(worker.call_args.kwargs["files"]), PUBLIC)
+                manifest = json.loads((root / "run/manifest.json").read_bytes())
+                self.assertNotEqual(manifest["verifier_sha256"], cli._verifier_fingerprint("pf02"))
 
     def test_verify_does_not_follow_links_or_wait_on_untrusted_nonregular_files(self):
         with TemporaryDirectory() as temp:

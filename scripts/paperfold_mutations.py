@@ -183,6 +183,11 @@ PF06_LAYOUT_MUTATIONS = {
         "pf06_layout.py", "atlas.poses[min(11, step) - 1]", "atlas.poses[min(10, step) - 1]",
         "test_opposite_wing_lifts_and_intermediate_material_witness",
     ),
+    "pf06_swap_paint_material_identity_without_changing_silhouette": (
+        "pf06_ink.py", "on_face = intersection(item.polygon, panels[surface.panel])",
+        'on_face = intersection(item.polygon, panels[{"m053": "m068", "m068": "m053"}.get(surface.panel, surface.panel)])',
+        "test_ink_follows_the_original_material_with_the_same_opaque_scene",
+    ),
     "pf06_keep_front_stack_on_back": (
         "pf06_layout.py", "sign * layer", "layer",
         "test_complete_proof_patches_change_visibility_not_just_centers",

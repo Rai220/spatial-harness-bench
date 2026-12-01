@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, two PF05 depth/pose, three PF06 material/intermediate, and two PF07 assembly/outline mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, two PF04 seam, two PF05 depth/pose, four PF06 material/intermediate, and two PF07 assembly/outline mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -404,14 +404,14 @@ starts from 1000 to 1198 in steps of two. The chart is mathematically
 verified for the supplied poses. No physical mock-up or dynamic
 finger-operated folding trajectory has been verified.
 
-## PF06 — color zones across a crane folding sequence
+## PF06 — color zones in a crane material atlas
 
-PF06 (schema 10, `crane-v1`) gives the original 200 × 200 mm sheet,
-144 stable material atoms, the relevant charts from eleven completed
-fold groups, and analytic opposite ±100° wing lifts for the last group.
-See [atlas provenance](data/pf06_PROVENANCE.md) for exact extraction and
-MIT notice. The benchmark uses completed atomic groups, not a stretched
-solver mesh or a simulation of the continuous folding path.
+PF06 (schema 10, `crane-v1`) supplies a 200 × 200 mm source sheet with
+144 stable material atoms, **precomputed affine charts and layer orders**
+for checkpoints 5, 8 and 11, and an explicit ±100° wing lift from checkpoint
+11 to the final view. The field `sequence` lists checkpoint metadata; it is
+not an executable fold program for groups 1–11. See
+[atlas provenance](data/pf06_PROVENANCE.md) for extraction and the MIT notice.
 
 One original-side print layer must place four independent colors on the
 two wings, head and tail in the two final cameras. A fifth mark must
@@ -442,10 +442,15 @@ uv run python -m spatial_harness_bench.paperfold.pf06_audit --output ./crane-aud
 ```
 
 Five public pair starts (0–8 even) and 100 additional pairs (1000–1198
-even) are audited. This establishes that final-only paint is insufficient
-and tests temporal material identity, not a general folding planner.
-No physical paper prototype, material thickness, or collision-free
-continuous trajectory is certified.
+even) are audited. The task measures inverse placement of one print layer
+on persistent material across supplied states, including print side and
+occlusion; final-only paint is insufficient. A fixed-role solver produces
+the same accepted answers for both public arms 0/1 without `sequence` or
+the unscored `closed-base` checkpoint. This does not test reconstruction
+or execution of the first eleven folds and reverse folds, or the difficulty
+of discovering the role-to-atom mapping. An executable sequence remains
+outside this implementation. Physical paper, material thickness and a
+collision-free continuous trajectory have not been verified.
 
 ## PF07 — construct a box on finite stock
 
@@ -479,8 +484,12 @@ Specific attributes and finite numeric limits are in `prompt.txt` and
 `task.json`. The physical stock viewport must match. Boundary comparisons
 use 1e-6 mm tolerance, with separate published print tolerances. Fit and
 cut area are graded separately; the latter sums non-overlapping face/tab
-areas rather than using the net's bounding rectangle. The `net` preview
-is a developed diagram, not an answer or full physical simulation.
+areas rather than using the net's bounding rectangle. Print grading checks
+placement, size and the outside face, not visibility after attaching tabs:
+no physical layer order for glued tabs is modeled. The raw SVG is a semantic
+submission, so reordering groups can change a browser's rendering without
+changing the grade. Use `preview --state net` for a canonically layered
+developed diagram, not as an answer or a physical simulation.
 
 ```bash
 uv run python -m spatial_harness_bench.paperfold run --task pf07 --seed 0 \

@@ -7,6 +7,7 @@ from unittest import TestCase
 
 from spatial_harness_bench.paperfold.depth import projected_visible_fraction
 from spatial_harness_bench.paperfold.geometry import area, contains, intersection, rectangle
+from spatial_harness_bench.paperfold.pf06_ink import Paint, projected_paint
 from spatial_harness_bench.paperfold.pf06_layout import CRANE
 from spatial_harness_bench.paperfold.template import Polygon
 
@@ -98,10 +99,30 @@ class TestPF06Layout(TestCase):
         return projected_visible_fraction(carrier.projection.polygon(shape), carrier.depth,
                                           carrier.layer, masks, CRANE.view_bounds)
 
-    def test_public_spec_contains_atomic_folds_not_composed_final_poses(self):
+    def test_ink_follows_the_original_material_with_the_same_opaque_scene(self):
+        # Literal 0.4 mm squares on distinct U atoms. In the same geometric
+        # scene moving one color from m053 to m068 must switch the checkpoint
+        # where the color is visible; the scene and palette do not change.
+        color = "#e53935"
+        for x, y, visible_at in (
+            (52.5048, 170.963, "petal-back"),
+            (130.2440576, 102.3208280, "closed-base"),
+        ):
+            ink = (Paint(color, rectangle((x - .2, y - .2, x + .2, y + .2))),)
+            for state in ("petal-back", "closed-base"):
+                with self.subTest(visible_at=visible_at, state=state):
+                    patches = projected_paint(CRANE, ink, state).get(color, ())
+                    self.assertAlmostEqual(sum(map(area, patches)), 0.16 if state == visible_at else 0.0, places=9)
+
+    def test_public_atlas_contains_precomposed_checkpoints_and_explicit_wing_lift(self):
         spec = CRANE.public_fold_spec()
         self.assertEqual([stage["step"] for stage in spec["stages"]], [5, 8, 11])
         self.assertEqual([group["step"] for group in spec["sequence"]], list(range(1, 13)))
+        self.assertTrue(all(set(group) == {"step", "label", "parts"} for group in spec["sequence"]))
+        for stage in spec["stages"]:
+            self.assertEqual(len(stage["material"]), 144)
+            self.assertTrue(all(len(entry["affine"]) == 6 and type(entry["layer"]) is int
+                                for entry in stage["material"]))
         ids = [atom["id"] for atom in spec["atoms"]]
         self.assertEqual(ids, [panel.id for panel in CRANE.panels])
         self.assertEqual(spec["wing_lift"]["angles_degrees"], {"A": -100, "C": 100})

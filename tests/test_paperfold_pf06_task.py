@@ -42,6 +42,25 @@ class TestPF06Task(TestCase):
         self.assertEqual(exposures["wing-a"]["final-front"], "clear")
         self.assertEqual(exposures["wing-c"]["final-rear"], "clear")
 
+    def test_fixed_role_solver_does_not_need_the_sequence_or_unscored_checkpoint(self):
+        # This ablation assumes the witness solver already knows which atom
+        # carries each role. It does not measure the cost of finding those atoms.
+        for seed in (0, 1):
+            with self.subTest(seed=seed):
+                case = make_instance("pf06", seed)
+                original = public_files(case)["task.json"]
+                reduced = json.loads(original)
+                fold = reduced["fold_program"]
+                del fold["sequence"]
+                del fold["views"]["closed-base"]
+                fold["stages"] = [{"step": s["step"], "material": s["material"]}
+                                  for s in fold["stages"] if s["step"] in (5, 11)]
+                for key in ("label", "parts"):
+                    del fold["wing_lift"][key]
+                answer = solve(json.dumps(reduced).encode())
+                self.assertEqual(answer, solve(original))
+                self.assertTrue(verify(case, answer).passed)
+
     def test_public_files_private_roundtrip_and_seed_safety(self):
         case = make_instance("pf06", 31)
         artifacts = public_files(case)

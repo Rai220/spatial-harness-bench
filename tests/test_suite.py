@@ -206,6 +206,30 @@ class SuiteTest(unittest.TestCase):
             result.write_text(json.dumps(report))
             self.assertEqual(suite.summary(output, 2)["reason"], "gateway")
 
+    def test_file_stage_deadlines_reach_the_docker_worker(self):
+        with TemporaryDirectory() as tmp:
+            for family, supplied, expected in (
+                ("print3d", None, None), ("print3d", 85, 85), ("print3d", 0.75, 0.75),
+                ("building", None, 85), ("building", 7, 7),
+            ):
+                with self.subTest(family=family, supplied=supplied):
+                    flags = [] if supplied is None else ["--timeout", str(supplied)]
+                    with (patch.object(suite.importlib.util, "find_spec", return_value=True),
+                          patch.object(suite, "preflight", side_effect=StopIteration) as preflight,
+                          self.assertRaises(StopIteration)):
+                        suite.main(["--select", family, "--image", "image", "--output", str(Path(tmp) / "run"),
+                                    *flags, "--", "external"])
+                    (block,), args, _ = preflight.call_args.args
+                    invocation = suite.invocation(block, args, ["external"], "image", Path(tmp), "run")
+                    arguments = invocation[invocation.index(adapter.__file__) + 1:]
+                    attempt = adapter.Attempt(None, family=family, mode="file", stage="file")
+                    success = subprocess.CompletedProcess([], 0, b"", b"")
+                    with (patch.object(adapter, "bounded_run", return_value=success) as worker,
+                          patch.object(adapter.subprocess, "run", return_value=success),
+                          patch.object(adapter.Path, "cwd", return_value=Path(tmp)), patch("sys.stdin")):
+                        self.assertEqual(adapter.execute(attempt, *arguments), 0)
+                    self.assertEqual(worker.call_args.args[2], expected)
+
     def test_geometry_and_pi_maze_forward_native_options(self):
         from argparse import Namespace
 

@@ -128,21 +128,24 @@ def preflight(blocks, args, binary):
 
 
 def invocation(block, args, command, image, output, run_id):
+    timeout = args.timeout
+    if timeout is None and (block.family, block.mode) != ("print3d", "file"):
+        timeout = 85
     runner = [sys.executable, "-m", f"spatial_harness_bench.{block.family}",
               "--output", str(output), *options(block, args.smoke, args.seed)]
     if block.mode == "geometry":
         from .suite_adapter import file_command
         native_profile = ["--native-agent", args.agent] if args.agent else []
-        return [*runner, "--image", image, "--network", args.network, "--timeout", str(args.timeout),
+        return [*runner, "--image", image, "--network", args.network, "--timeout", str(timeout),
                 *native_profile, "--", *file_command(args.agent, args.model, command)]
     if block.mode == "session":
         if block.family == "adnd_memory":
-            runner += ["--io-timeout", str(args.timeout + 20)]
+            runner += ["--io-timeout", str(timeout + 20)]
         elif block.family == "adnd_expedition":
-            runner += ["--timeout", str(args.timeout + 20)]
+            runner += ["--timeout", str(timeout + 20)]
     pi_bridge = args.agent == "pi" and block.family in {"maze", "adnd_expedition"}
     launcher = [sys.executable, str(Path(__file__).with_name("suite_adapter.py")), image, args.network,
-                str(args.timeout), run_id, block.family,
+                "none" if timeout is None else str(timeout), run_id, block.family,
                 "stream" if pi_bridge else block.mode, args.agent or "external",
                 args.model or "", *command]
     if pi_bridge:
@@ -150,7 +153,7 @@ def invocation(block, args, command, image, output, run_id):
         if args.model:
             launcher.extend(("--model", args.model))
         module = {"maze": "maze.pi", "adnd_expedition": "adnd_expedition.pi"}[block.family]
-        deadline = ["--timeout", str(args.timeout)] if block.family == "maze" else []
+        deadline = ["--timeout", str(timeout)] if block.family == "maze" else []
         launcher = [sys.executable, "-m", f"spatial_harness_bench.{module}", *deadline, "--", *launcher]
     return [*runner, "--", *launcher]
 
@@ -310,7 +313,8 @@ def main(argv=None):
     parser.add_argument("--image", default=os.environ.get("SPATIAL_AGENT_IMAGE"), help="local configured harness image")
     parser.add_argument("--network", default=os.environ.get("SPATIAL_AGENT_NETWORK", "none"))
     parser.add_argument("--output", type=Path, help="new evaluator-only result directory")
-    parser.add_argument("--timeout", type=float, default=85, help="seconds per native turn or file stage")
+    parser.add_argument("--timeout", type=float, help="seconds per native turn or file stage "
+                        "(default: unlimited for Print3D file stages, 85 seconds otherwise)")
     parser.add_argument("--seed", type=int, help="public development seed shared by generated blocks")
     parser.add_argument("--smoke", action="store_true", help="shorten supported blocks; not a ranked profile")
     parser.add_argument("--dry-run", action="store_true", help="print the plan without Docker or model calls")
@@ -327,7 +331,7 @@ def main(argv=None):
         parser.error("for an external command, select its model in the command itself")
     if args.seed is not None and not 0 <= args.seed < 2**62:
         parser.error("--seed must be in [0, 2^62)")
-    if not 0 < args.timeout < float("inf"):
+    if args.timeout is not None and not 0 < args.timeout < float("inf"):
         parser.error("--timeout must be positive and finite")
     if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", args.network) or args.network == "host":
         parser.error("use none or a dedicated Docker bridge")

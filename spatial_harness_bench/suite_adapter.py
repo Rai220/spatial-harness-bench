@@ -264,7 +264,6 @@ def source_artifacts(folder, stage, count, data, field=None):
 
 
 def execute(attempt, image, network, seconds, run_id, family, mode, agent, model, *command):
-    timeout = float(seconds)
     try:
         if mode == "session":
             return invoke(image, network, run_id,
@@ -282,7 +281,7 @@ def execute(attempt, image, network, seconds, run_id, family, mode, agent, model
                 content = svg_protocol.prompt_json(prompt, field, count)
                 attempt.update(response_format="prompt-json")
             result = invoke(image, network, run_id, ["source", agent, model, seconds, *command],
-                            helper=True, prompt=content.encode(), timeout=timeout + 15, attempt=attempt)
+                            helper=True, prompt=content.encode(), timeout=float(seconds) + 15, attempt=attempt)
             if result.returncode == 0:
                 attempt.update(parser={"status": "materializing"})
                 try:
@@ -309,6 +308,7 @@ def execute(attempt, image, network, seconds, run_id, family, mode, agent, model
                     path.chmod(0o755)
                 else:
                     path.chmod(0o644)
+            timeout = None if seconds == "none" else float(seconds)
             result = invoke(image, network, run_id, file_command(agent, model, command),
                           stage=stage.resolve(), prompt=prompt, timeout=timeout, attempt=attempt)
             if agent in {"codex", "opencode", "pi"} and native.event_failure(native.events(result.stdout)):

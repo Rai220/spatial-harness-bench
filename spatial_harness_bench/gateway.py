@@ -50,6 +50,28 @@ def retry(operation: Callable, *, reset=None):
                 reset()
 
 
+def retry_result(operation, is_gateway):
+    """Retry a classified sandbox result and retain the last attempt for diagnosis."""
+    class RejectedResult(GatewayError):
+        pass
+
+    attempts = 0
+
+    def attempt():
+        nonlocal attempts
+        attempts += 1
+        result = operation()
+        if is_gateway(result):
+            raise RejectedResult(result)
+        return result
+
+    try:
+        result = retry(attempt)
+    except RejectedResult as exc:
+        result = exc.args[0]
+    return result, attempts
+
+
 def tail(stream):
     stream.seek(max(0, stream.seek(0, os.SEEK_END) - 65536))
     return stream.read().decode(errors="replace").strip()

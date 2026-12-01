@@ -74,7 +74,9 @@ Result schema 2 distinguishes three non-success outcomes:
 |---|---:|---|
 | `budget_exhausted` | 0 | Evaluator wall-clock cap, confirmed container OOM, native output/turn/cost cap, trusted wrapper request cap |
 | `agent_error` | 0 | Missing answer, invalid SVG, incorrect geometry or visibility |
-| `technical_error` | null | Provider failure, failed Docker control operation, or other unclassified harness failure |
+| `technical_error` | null | Provider failure after retries, failed Docker control operation, or other unclassified harness failure |
+
+For a provider failure or adapter exit 75 the runner starts a fresh container on the same public inputs. `SPATIAL_GATEWAY_RETRIES` controls the number of retries (default 3). Each item records its attempt count and the artifacts from its final attempt.
 
 The budget policy is **strict stop**: a stopped attempt gets zero even if it already wrote a correct answer. A safe saved SVG can be rechecked under `offline_artifact_diagnostic`; the result never changes the attempt's score. Main geometry checks stay null on budget stops. The report includes graded and planned denominators/rates (`max_score`, `total`, `pass_rate_graded`, `pass_rate_planned`) as well as separate stop counts. Report the planned rate together with infrastructure failures; an all-infrastructure-failure series has no graded rate. Schema-1 smoke results are historical and are not rewritten.
 

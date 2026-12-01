@@ -12,6 +12,7 @@ from tempfile import TemporaryFile
 from time import monotonic
 from uuid import uuid4
 
+from spatial_harness_bench.gateway import TEMPFAIL
 from .svg import MAX_SVG_BYTES as MAX_ANSWER_BYTES
 
 PUBLIC_FILES = ("template.svg", "task.json", "prompt.txt")
@@ -386,6 +387,8 @@ def execute(*, image: str, command: list[str], files: dict[str, bytes], timeout:
                 result = replace(result, budget_reason="request_limit")
             elif code in _NATIVE_BUDGETS:
                 result = replace(result, budget_reason=code)
+            elif result.returncode == TEMPFAIL:
+                result = _technical(result, "adapter reported a temporary gateway failure", "gateway")
             elif code:
                 result = _technical(result, "native agent reported a terminal failure", code)
             elif result.returncode != 0 or attached.returncode != 0:

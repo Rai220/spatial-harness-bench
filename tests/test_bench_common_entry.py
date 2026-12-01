@@ -26,6 +26,13 @@ def _cli(module: str, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 class TestCommonEntry(TestCase):
+    def test_suite_and_engineering_geometry_share_the_package_entry_point(self):
+        plan = _cli("spatial_harness_bench", "run", "--select", "maze", "--agent", "pi",
+                    "--model", "fixture/id", "--dry-run")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("maze", plan.stdout)
+        self.assertEqual(_cli("spatial_harness_bench", "engineering_geometry", "--help").returncode, 0)
+
     def test_common_help_lists_only_registered_families(self):
         result = _cli("spatial_harness_bench", "--help")
         self.assertEqual(result.returncode, 0, result.stderr)

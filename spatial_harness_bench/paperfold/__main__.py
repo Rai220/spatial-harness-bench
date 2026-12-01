@@ -13,6 +13,8 @@ from secrets import randbits
 from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
+from spatial_harness_bench.gateway import retry_result
+
 from .geometry import validate_template
 from .model import EDGE_TASK, PAIR_TASKS, PF03_TASK, PF04_TASK, PF05_TASK, PF06_TASK, PF07_TASK, SUPPORTED_TASKS, TASKS, Instance
 from .preview import assembled_svg
@@ -220,9 +222,13 @@ def run(command: list[str], output: Path, *, image: str, task: str, seed: int,
                    "input_sha256": {filename: sha256(content).hexdigest() for filename, content in files.items()},
                    "answer_sha256": None}
             try:
-                answer = execute(image=image, command=command, files=files, timeout=timeout,
-                                 network=network, native_agent=native_agent,
-                                 request_limit_exit_code=request_limit_exit_code)
+                answer, row["attempts"] = retry_result(
+                    lambda: execute(image=image, command=command, files=files, timeout=timeout,
+                                    network=network, native_agent=native_agent,
+                                    request_limit_exit_code=request_limit_exit_code),
+                    lambda result: result.technical_error and not result.budget_reason
+                    and result.error_code in {"provider_error", "gateway"},
+                )
             except (OSError, ValueError) as exc:
                 row.update(status="technical_error", code="harness_config", detail=str(exc))
             else:

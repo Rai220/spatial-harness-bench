@@ -442,6 +442,30 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 run(["agent"], output, image="test", family="all", seed=3)
 
+    def test_gateway_retries_keep_the_case_and_grade_only_the_completed_submission(self):
+        gateway = SandboxResult(output_svg=b"partial", stderr=b"HTTP 504", technical_error="gateway rejected",
+                                error_code="gateway", returncode=75)
+        scenarios = (
+            (SandboxResult(status_json=INFEASIBLE), "passed"),
+            (SandboxResult(status_json=SOLVED), "agent_error"),
+            (replace(gateway, stderr=b"last 504", output_svg=None), "technical_error"),
+        )
+        for last, expected in scenarios:
+            with self.subTest(expected=expected), TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"SPATIAL_GATEWAY_RETRIES": "1"}
+            ), patch("spatial_harness_bench.gateway.sleep"), patch(
+                "spatial_harness_bench.engineering_geometry.__main__.execute", side_effect=[gateway, last]
+            ) as execute_mock:
+                output = Path(tmp) / "result"
+                report = run(["agent"], output, image="test", family="incompatible", seed=4)
+                row, = report["items"]
+                self.assertEqual((row["status"], row["attempts"]), (expected, 2))
+                first_call, second_call = execute_mock.call_args_list
+                self.assertEqual(first_call, second_call)
+                self.assertFalse((output / "0001/output.svg").exists())
+                self.assertEqual((output / "0001/stderr.log").read_bytes(), last.stderr)
+                self.assertEqual(report["max_score"], int(expected != "technical_error"))
+
     def test_all_families_and_cli_return_codes(self):
         with TemporaryDirectory() as tmp, patch(
             "spatial_harness_bench.engineering_geometry.__main__.execute", return_value=SandboxResult()
@@ -536,6 +560,7 @@ class DockerTests(unittest.TestCase):
         )
         self.assertIn("exit 75", nonzero.technical_error)
         self.assertEqual(nonzero.returncode, 75)
+        self.assertEqual(nonzero.error_code, "gateway")
         self.assertIsNone(nonzero.output_svg)
         self.assertEqual(nonzero.status_json, b"{}")
 

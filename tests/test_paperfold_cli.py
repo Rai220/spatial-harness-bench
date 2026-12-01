@@ -26,6 +26,18 @@ PUBLIC = {"template.svg", "task.json", "prompt.txt"}
 
 
 class PaperFoldCLITests(TestCase):
+    def test_gateway_retry_reuses_inputs_and_keeps_only_final_answer(self):
+        failed = SandboxResult(answer=b"unfinished", technical_error="provider unavailable",
+                               error_code="provider_error")
+        success = SandboxResult(answer=solve(make_instance("pf01", 10)), returncode=0)
+        with TemporaryDirectory() as tmp, patch.object(cli, "execute", side_effect=[failed, success]) as launch, \
+                patch.dict(os.environ, SPATIAL_GATEWAY_RETRIES="1"), patch("spatial_harness_bench.gateway.sleep"):
+            out = Path(tmp) / "results"
+            report = cli.run(["fixture"], out, image="local", task="pf01", seed=10)
+            self.assertEqual(launch.call_args_list[0], launch.call_args_list[1])
+            self.assertEqual((report["items"][0]["attempts"], report["score"]), (2, 1))
+            self.assertEqual((out / "0001/answer.svg").read_bytes(), success.answer)
+
     def test_generate_verify_and_no_overwrite(self):
         with TemporaryDirectory() as temp:
             d = Path(temp)

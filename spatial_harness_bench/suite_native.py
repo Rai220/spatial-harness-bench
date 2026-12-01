@@ -613,7 +613,7 @@ def main():
         status = exc.args[0] if len(exc.args) == 1 and type(exc.args[0]) is int else None
         report_failure("provider_error", status)
         if mode == "session":
-            print('{"type":"gateway_error","exhausted":true,"attempts":1}', flush=True)
+            print('{"type":"gateway_error"}', flush=True)
         return 75
     except subprocess.TimeoutExpired:
         report_partial(transport.partial)

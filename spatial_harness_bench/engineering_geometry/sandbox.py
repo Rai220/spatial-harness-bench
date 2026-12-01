@@ -12,6 +12,7 @@ from tempfile import TemporaryFile
 from time import monotonic
 from uuid import uuid4
 
+from ..gateway import TEMPFAIL
 from .native import NATIVE_AGENTS, NativeEvents, nonzero_gateway, terminal_code
 from .svg import MAX_SVG_BYTES
 from .verifier import MAX_STATUS_BYTES
@@ -208,7 +209,10 @@ def execute(image: str, command: list[str], input_svg: bytes, prompt: str, *,
                                  error_code=native_code)
             elif result.returncode != 0 or attached.returncode != 0:
                 exit_code = result.returncode or attached.returncode
-                code = "gateway" if native_agent and nonzero_gateway(exit_code, result.stdout, result.stderr) else None
+                is_gateway = result.returncode == TEMPFAIL or (
+                    native_agent and nonzero_gateway(exit_code, result.stdout, result.stderr)
+                )
+                code = "gateway" if is_gateway else None
                 result = replace(result, technical_error=f"harness process did not finish normally (exit {exit_code})",
                                  error_code=code)
             elif native_code:

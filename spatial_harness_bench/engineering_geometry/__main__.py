@@ -8,6 +8,7 @@ from dataclasses import asdict
 from math import isfinite
 from pathlib import Path
 
+from ..gateway import retry_result
 from .model import TASK_ID
 from .native import NATIVE_AGENTS
 from .sandbox import execute
@@ -49,12 +50,15 @@ def run(command: list[str], output: Path, *, image: str, family: str, seed: int,
             row = {"family": current_family, "seed": instance.seed, "artifacts": name,
                    "score": None, "max_score": 1}
             try:
-                outcome = execute(image, command, source, prompt, timeout=timeout, network=network,
-                                  native_agent=native_agent)
+                outcome, attempts = retry_result(
+                    lambda: execute(image, command, source, prompt, timeout=timeout, network=network,
+                                    native_agent=native_agent),
+                    lambda result: result.technical_error is not None and result.error_code == "gateway",
+                )
             except ValueError as exc:
                 row.update(status="technical_error", code="harness_config", detail=str(exc))
             else:
-                row.update(returncode=outcome.returncode, logs_truncated=outcome.logs_truncated)
+                row.update(attempts=attempts, returncode=outcome.returncode, logs_truncated=outcome.logs_truncated)
                 for filename, data in (("stdout.log", outcome.stdout), ("stderr.log", outcome.stderr),
                                        ("output.svg", outcome.output_svg), ("status.json", outcome.status_json)):
                     if data is not None:

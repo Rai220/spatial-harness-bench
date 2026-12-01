@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from itertools import combinations
 
 from .geometry import AREA_EPS, area, contains, cross, difference, intersection, rectangle, touches_segment, visible_fraction
-from .model import PF03_TASK, Instance, Requirement
+from .model import PF03_TASK, PF04_TASK, Instance, Requirement
 from .svg import PALETTES, Rect, SVGError, parse_answer
 from .template import Point, Surface
 
@@ -29,6 +29,8 @@ COMPARE_EPS = 1e-10
 def check_names(task: str | None = None) -> tuple[str, ...]:
     if task == PF03_TASK:
         return (*CHECKS[:-2], "visibility_top_correct", "visibility_bottom_correct")
+    if task == PF04_TASK:
+        return ("format_valid", "geometry_valid", "position_correct", "seam_position_correct", "seam_tangent_correct")
     return CHECKS
 
 
@@ -58,9 +60,12 @@ class Verdict:
     observations: tuple[Observation, ...] = ()
     detail: str | None = None
     unassessed: dict[str, str] | None = None
+    seam_measurements: dict | None = None
 
     def as_dict(self) -> dict:
         result = asdict(self)
+        if result["seam_measurements"] is None:
+            del result["seam_measurements"]  # Preserve previous result shapes.
         for item in result["observations"]:
             if item["visibility_roles"] is None:
                 del item["visibility_roles"]  # Legacy observations apply to all three tiles.
@@ -73,10 +78,14 @@ def format_failure(code: str, detail: str, *, task: str | None = None) -> Verdic
     checks: dict[str, bool | None] = dict.fromkeys(check_names(task))
     checks["format_valid"] = False
     return Verdict(False, checks, (code,), detail=detail,
-                   unassessed={k: "unreadable_answer" for k in CHECKS if k != "format_valid"})
+                   unassessed={k: "unreadable_answer" for k in checks if k != "format_valid"})
 
 
 def verify(instance: Instance, data: bytes | None) -> Verdict:
+    if instance.task == PF04_TASK:
+        from .pf04_grade import verify_box
+
+        return verify_box(instance, data)
     if data is None:
         return format_failure("missing_answer", "Submit answer.svg using the published SVG subset.", task=instance.task)
     try:

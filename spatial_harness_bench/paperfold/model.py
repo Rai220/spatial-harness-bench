@@ -14,7 +14,8 @@ AREA_TASK = "pf02-area"
 CONTRAST_TASK = "pf02-contrast"
 PAIR_TASKS = (WINDOW_TASK, EDGE_TASK, BAND_TASK, AREA_TASK, CONTRAST_TASK)
 PF03_TASK = "pf03"
-SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS, PF03_TASK)
+PF04_TASK = "pf04"
+SUPPORTED_TASKS = (*TASKS, *PAIR_TASKS, PF03_TASK, PF04_TASK)
 SCHEMA_VERSION = 1
 WINDOW_SCHEMA_VERSION = 2
 EDGE_SCHEMA_VERSION = 3
@@ -22,6 +23,7 @@ BAND_SCHEMA_VERSION = 4
 AREA_SCHEMA_VERSION = 5
 CONTRAST_SCHEMA_VERSION = 6
 PF03_SCHEMA_VERSION = 7
+PF04_SCHEMA_VERSION = 8
 
 
 @dataclass(frozen=True)
@@ -48,12 +50,21 @@ class Requirement:
 
 
 @dataclass(frozen=True)
+class SeamRequirement:
+    """Inclusive local endpoint windows along the same assembled edge."""
+
+    east_window: tuple[float, float]
+    bottom_window: tuple[float, float]
+
+
+@dataclass(frozen=True)
 class Instance:
     task: str
     seed: int
     requirements: tuple[Requirement, ...]
     template: PrintTemplate = ENVELOPE_V1
     tolerances: Tolerances = field(default_factory=Tolerances)
+    seam: SeamRequirement | None = None
 
     @property
     def markers(self) -> tuple[str, ...]:

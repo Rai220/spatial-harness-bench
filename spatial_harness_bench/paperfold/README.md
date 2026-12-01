@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks and `pf03` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks, `pf03`, and `pf04` are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -76,7 +76,7 @@ The private run `manifest.json` is written **before the first attempt**. It reco
 
 - `tests/fixtures/paperfold/` contains independently authored PF01/PF02 inputs, SVGs and hand-computed observations. Test expectations do not call the reference solver.
 - `tests/test_paperfold_oracles.py` cross-checks visibility by rectangular inclusion–exclusion, uses exact threshold and boundary cases, exercises malformed and mirrored submissions, and reframes accepted and rejected fixtures.
-- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast and four PF03 spatial mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
+- `scripts/paperfold_mutations.py` checks seven original mutations, two PF02-window, one PF02-edge, two PF02-band, one PF02-area, one PF02-contrast four PF03 spatial, and two PF04 seam mutations in temporary copies. A mutant counts as detected only if its existing target assertion fails; unrelated errors do not count.
 - Run `python -m spatial_harness_bench.paperfold.coverage --with-fixtures` from the checkout for the complete report: generator coverage, accepted references, independent baselines, and the separate hand-fixture counterexamples. Pass an explicit fixture directory after `--with-fixtures` when run from another working directory. These files, the reference solver and undisclosed seeds are evaluator tools only.
 - Generate + verify and the local isolated runner are covered independently. Run unit tests with `PAPERFOLD_DOCKER_TEST_IMAGE=python:3.13-slim uv run python -m unittest discover -s tests -p 'test_paperfold*.py' -v` (omit the variable to skip Docker-only checks).
 
@@ -320,5 +320,46 @@ not evidence of a general-purpose method for arbitrary fold sequences.
 The separate literal kinematic fixture distinguishes a wrong matrix
 composition from a chronological reordering that changes a checkpoint
 but leaves the same final local angles.
+
+## PF04 — align two stripes across a box seam
+
+PF04 (task/instance schema 8, template `box-net-v1`) gives a trusted net
+for a six-face rectangular box. Length, width and height vary; no redesign
+of the net is requested. Two cut edges, one on the east wall and one on
+the bottom, are separate on the sheet and meet after folding. The task
+declares the directed hinges, final assembly sequence, and two inclusive
+local intervals along the common edge.
+
+Submit one `answer.svg` with the supplied physical viewport and two direct
+`polygon` elements, `east-ink` and `bottom-ink`, filled `#2166ac`.
+Each is a convex quadrilateral; either winding and first vertex are valid.
+The two vertical caps are 1 mm long, separated by 4 mm, with 1 mm
+absolute longitudinal drift (dimensions ±0.02 mm; caps vertical and
+in contact with the selected cut edge within 1e-6 mm). The assigned
+face contains the entire strip. The outer cap midpoint is the endpoint.
+
+Each endpoint must lie in its own window **and the endpoints must meet**
+within 0.10 mm in world coordinates. Independently, compare directed
+tangents after developing the bottom onto the east plane around the
+seam: rotate its outgoing tangent −90° about world +Y and compare with
+the incoming east tangent (≤3°). The verifier reports the local-window
+check, the seam gap and the angle separately. For example, windows
+[2, 4] and [3, 5] admit endpoints 3 and 4 locally but not across the seam;
+both at 3.5 pass if the directed tangents agree.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold run --task pf04 --seed 0 \
+  --image <local-harness-image> --output ./box-run -- <harness> <file-agent-flags>
+uv run python -m spatial_harness_bench.paperfold preview \
+  --instance ./box-run/0001/instance.json --answer ./box-run/0001/answer.svg \
+  --state seam --output ./developed-seam.svg
+uv run python -m spatial_harness_bench.paperfold.pf04_audit --output ./box-audit.json
+```
+
+The `seam` preview develops the two faces into one diagram and is never
+scored. The independent oracle uses a literal rectangular box to check
+assembled face coordinates and a closed-form cut-edge map for positive
+and negative SVGs. This is a check of matching artwork in an ideal
+assembly, not material thickness, manufacturing or collision clearance.
 
 For calibration, use paired undisclosed seeds with identical public files, documented model and CLI versions, comparable limits, and separate reporting of geometry failures, output limits and technical stops. A smoke test is not a measurement of model ranking or skill at real paper design.

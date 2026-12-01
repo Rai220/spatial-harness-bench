@@ -19,6 +19,7 @@ UNIT = "test_paperfold_oracles.py"
 WINDOW_UNIT = "test_paperfold_window.py"
 BAND_UNIT = "test_paperfold_band.py"
 PF03_UNIT = "test_paperfold_pf03_oracle.py"
+PF04_UNIT = "test_paperfold_pf04_geometry.py"
 
 MUTATIONS = {
     "camera_no_reflection": (
@@ -129,6 +130,18 @@ PF03_MUTATIONS = {
 }
 
 
+PF04_MUTATIONS = {
+    "pf04_ignore_assembled_seam_gap": (
+        "pf04_grade.py", "seam_position_correct=gap <= 0.10 + COMPARE_EPS", "seam_position_correct=True",
+        "test_local_midpoints_are_not_sufficient_for_seam_position",
+    ),
+    "pf04_ignore_developed_tangent": (
+        "pf04_grade.py", "seam_tangent_correct=angle <= 3 + COMPARE_EPS", "seam_tangent_correct=True",
+        "test_matching_caps_with_opposite_drift_fail_only_tangent",
+    ),
+}
+
+
 def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
@@ -139,7 +152,7 @@ def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
 def run() -> dict:
     rows = []
     groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS),
-              (PF03_UNIT, PF03_MUTATIONS))
+              (PF03_UNIT, PF03_MUTATIONS), (PF04_UNIT, PF04_MUTATIONS))
     targets = [(unit, name, mutation) for unit, group in groups for name, mutation in group.items()]
     for unit, name, (file, old, new, selector) in targets:
         baseline = test(ROOT, unit, selector)

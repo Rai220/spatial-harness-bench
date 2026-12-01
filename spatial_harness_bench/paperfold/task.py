@@ -23,6 +23,8 @@ from .model import (
     EDGE_TASK,
     PF03_SCHEMA_VERSION,
     PF03_TASK,
+    PF04_SCHEMA_VERSION,
+    PF04_TASK,
     SCHEMA_VERSION,
     SUPPORTED_TASKS,
     WINDOW_SCHEMA_VERSION,
@@ -33,6 +35,7 @@ from .model import (
 )
 from .pf03_layout import DART
 from .pf03_task import dart_prompt, dart_spec, make_dart_instance
+from .pf04_task import box_private_spec, box_prompt, box_public_spec, make_box_instance
 from .svg import MAX_SVG_BYTES, PALETTES
 from .template import (
     AREA_TEMPLATE_ID,
@@ -180,6 +183,8 @@ def _contrast_instance(seed: int) -> Instance:
 
 
 def _schema_version(task: str) -> int:
+    if task == PF04_TASK:
+        return PF04_SCHEMA_VERSION
     if task == PF03_TASK:
         return PF03_SCHEMA_VERSION
     if task == CONTRAST_TASK:
@@ -199,6 +204,8 @@ def make_instance(task: str, seed: int) -> Instance:
         raise ValueError(f"unknown PaperFold task: {task!r}")
     if not _seed_ok(seed):
         raise ValueError("seed must be a nonnegative signed 64-bit integer")
+    if task == PF04_TASK:
+        return make_box_instance(seed)
     if task == PF03_TASK:
         return make_dart_instance(seed)
     if task == WINDOW_TASK:
@@ -254,6 +261,8 @@ def _requirements(instance: Instance) -> list[dict]:
 
 
 def _public_spec(instance: Instance) -> dict:
+    if instance.task == PF04_TASK:
+        return box_public_spec(instance)
     template = instance.template
     xmin, ymin, xmax, ymax = template.print_bounds
     answer = {"file": "answer.svg", "units": "mm", "viewBox": (xmin, ymin, xmax - xmin, ymax - ymin),
@@ -398,7 +407,8 @@ def _template_svg(spec: dict) -> bytes:
 def public_files(instance: Instance) -> dict[str, bytes]:
     """Return exactly the three agent inputs, with UTF-8 deterministic bytes."""
     spec = _public_spec(instance)
-    return {"template.svg": _template_svg(spec), "task.json": _json(spec), "prompt.txt": _prompt(spec).encode()}
+    prompt = box_prompt(spec) if instance.task == PF04_TASK else _prompt(spec).encode()
+    return {"template.svg": _template_svg(spec), "task.json": _json(spec), "prompt.txt": prompt}
 
 
 def _template_id(task: str) -> str:
@@ -413,6 +423,12 @@ def _template_id(task: str) -> str:
 
 def instance_json(instance: Instance) -> bytes:
     """Serialize the private instance with the task-specific requirement schema."""
+    if instance.task == PF04_TASK:
+        if not _seed_ok(instance.seed) or instance != make_box_instance(instance.seed):
+            raise ValueError("PF04 private instance does not match the seeded specification")
+        return _json(box_private_spec(instance))
+    if instance.seam is not None:
+        raise ValueError("unexpected assembled seam requirement")
     slanted = instance.task in _SLANTED_TASKS
     expected_template = DART if instance.task == PF03_TASK else ENVELOPE_V1
     if instance.tolerances != Tolerances() or (not slanted and instance.template != expected_template):
@@ -463,6 +479,14 @@ def load_instance(data: bytes) -> Instance:
         if not isinstance(spec, dict) or spec.get("task") not in SUPPORTED_TASKS:
             raise ValueError("invalid private instance header")
         task = spec["task"]
+        if task == PF04_TASK:
+            seed = spec.get("seed")
+            if type(seed) is not int or not _seed_ok(seed):
+                raise ValueError("invalid PF04 private seed")
+            case = make_box_instance(seed)
+            if _json(spec) != _json(box_private_spec(case)):
+                raise ValueError("PF04 private instance does not match the seeded specification")
+            return case
         slanted = task in _SLANTED_TASKS
         header_keys = {"schema_version", "template_version", "task", "seed", "requirements"}
         if slanted:

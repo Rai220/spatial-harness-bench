@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from spatial_harness_bench.paperfold import __main__ as cli
 from spatial_harness_bench.paperfold.pf03_audit import solve as solve_dart
+from spatial_harness_bench.paperfold.pf04_audit import solve as solve_box
 from spatial_harness_bench.paperfold.reference import solve
 from spatial_harness_bench.paperfold.sandbox import SandboxResult
 from spatial_harness_bench.paperfold.task import make_instance
@@ -74,6 +75,27 @@ class PaperFoldCLITests(TestCase):
                 self.assertEqual(set(worker.call_args.kwargs["files"]), PUBLIC)
                 manifest = json.loads((root / "run/manifest.json").read_bytes())
                 self.assertNotEqual(manifest["verifier_sha256"], cli._verifier_fingerprint("pf02"))
+
+    def test_pf04_seam_grade_and_preview_through_cli(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            public, private = root / "public", root / "private"
+            self.assertEqual(cli.main(["generate", "--task", "pf04", "--seed", "2",
+                                       "--public-dir", str(public), "--private-dir", str(private)]), 0)
+            self.assertEqual(set(f.name for f in public.iterdir()), PUBLIC)
+            answer = solve_box((public / "task.json").read_bytes())
+            path = root / "answer.svg"
+            path.write_bytes(answer)
+            files = ["--instance", str(private / "instance.json"), "--answer", str(path)]
+            self.assertEqual(cli.main(["verify", *files, "--output", str(root / "verdict.json")]), 0)
+            verdict = json.loads((root / "verdict.json").read_bytes())
+            self.assertTrue(verdict["checks"]["seam_position_correct"])
+            self.assertTrue(verdict["checks"]["seam_tangent_correct"])
+            self.assertAlmostEqual(verdict["seam_measurements"]["gap_mm"], 0)
+            preview = root / "seam.svg"
+            self.assertEqual(cli.main(["preview", *files, "--state", "seam", "--output", str(preview)]), 0)
+            self.assertIn(b'id="east-ink"', preview.read_bytes())
+            self.assertIn(b'id="bottom-ink"', preview.read_bytes())
 
     def test_verify_does_not_follow_links_or_wait_on_untrusted_nonregular_files(self):
         with TemporaryDirectory() as temp:

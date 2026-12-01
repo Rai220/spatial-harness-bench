@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 from spatial_harness_bench.paperfold.geometry import area, intersection, validate_template, visible_fraction
 from spatial_harness_bench.paperfold.model import Instance, Requirement
 from spatial_harness_bench.paperfold.svg import Rect
-from spatial_harness_bench.paperfold.template import Affine, FoldState, Panel, Pose, Template, area_depths, area_template, edge_depths, edge_template
+from spatial_harness_bench.paperfold.template import Affine, FoldState, Panel, Pose, Template, area_depths, area_template, contrast_depths, contrast_template, edge_depths, edge_template
 from spatial_harness_bench.paperfold.verifier import evaluate, verify
 
 
@@ -179,6 +179,20 @@ class TestPaperfoldOracles(unittest.TestCase):
                         self.assertEqual(closed.polygon[-2:], ((22, left), (78, right)))
                         self.assertEqual(opened.polygon[-2:], ((22, -left), (78, -right)))
                         self.assertEqual(area_depths(template), (left, right))
+
+    def test_contrast_template_materials_and_projection(self):
+        for centers, spans in (((41, 43, 45), (2, 3, 4, 5)), ((58, 59, 60), (28, 29))):
+            for center, half, sign in ((c, h, sg) for c in centers for h in spans for sg in (-1, 1)):
+                left, right = center - sign * half, center + sign * half
+                with self.subTest(left=left, right=right):
+                    template = contrast_template(left, right)
+                    validate_template(template)
+                    closed = template.surfaces("closed")[-1]
+                    opened = template.surfaces("open")[-1]
+                    self.assertEqual(closed.polygon[-2:], ((22, left), (78, right)))
+                    self.assertEqual(opened.polygon[-2:], ((22, -left), (78, -right)))
+                    self.assertEqual(template.print_bounds, (-30, -90, 130, 112))
+                    self.assertEqual(contrast_depths(template), (left, right))
 
     def test_template_material_panels_have_expected_areas_and_no_interior_overlap(self):
         instance, _, _ = read_fixture("pf01")

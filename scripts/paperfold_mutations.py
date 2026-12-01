@@ -57,6 +57,11 @@ MUTATIONS = {
         "polygon=((5, 0), (95, 0), (85, -left_depth), (15, -right_depth))",
         "test_area_template_retains_narrow_steep_tip",
     ),
+    "widen_contrast_tip": (
+        "template.py", "tips = ((78, -left_depth), (22, -right_depth))",
+        "tips = ((85, -left_depth), (15, -right_depth))",
+        "test_contrast_template_materials_and_projection",
+    ),
     "flatten_slanted_edge": (
         "template.py", "polygon=((5, 0), (95, 0), (85, -left_depth), (15, -right_depth))",
         "polygon=((5, 0), (95, 0), (85, -(left_depth+right_depth)/2), (15, -(left_depth+right_depth)/2))",

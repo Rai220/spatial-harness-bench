@@ -52,7 +52,7 @@ uv run python -m spatial_harness_bench.paperfold run \
   --output ./pf01-run -- <harness> <file-agent-flags>
 ```
 
-Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band` and `pf02-area` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
+Use `--task all` for the two calibrated V0 mechanics and consecutive seeds. The experimental `pf02-window`, `pf02-edge`, `pf02-band`, `pf02-area` and `pf02-contrast` tasks are opt-in. `run` expects an existing trusted Docker image with no declared volumes, able to run as UID/GID 65532 in `/task`; stdin also receives the public prompt. Network is disabled by default. An evaluator-owned Docker internal bridge can route live model calls through a trusted gateway; do not put secrets or mount evaluator data in the container. Optional `--native-agent codex|claude-code` classifies native JSON terminal events before scoring. Exit codes: `0` success, `1` graded failure, `2` technical/input error (takes precedence for a mixed series).
 
 ### Budget and diagnostics
 
@@ -246,6 +246,39 @@ also passes. This is a separate baseline, not the naive linear rule.
 uv run python -m spatial_harness_bench.paperfold.area_audit --output ./area-audit.json
 uv run python -m spatial_harness_bench.paperfold run --task pf02-area \
   --seed 0 --pairs 1 --image <local-harness-image> --output ./area-pair \
+  -- <harness> <file-agent-flags>
+```
+
+## Optional variant: PF02-contrast
+
+An even/odd pair has exactly the same prompt and targets, including the
+open-view center window and both axes. Both halves ask for **19.5–20.5%**
+or both ask for **79.5–80.5%** closed-view visibility of B's origin tile.
+Only the surveyed top flap changes (task/instance schema 6):
+one slope is shallow, the other steep, and both have the same sign.
+The other B tiles are still only constrained for visibility in the open
+view. The agent submits one SVG for both states, as in the other variants.
+
+A single offset relative to the surveyed edge cannot solve both halves,
+even if the tile width and height are chosen independently in the
+allowed 0.98–1.02 mm range. This holds for vertical and perpendicular
+offsets, in mm or divided by tile height. In the shallow case the
+target band cuts a strip; in the steep case it cuts a corner. The
+offline audit derives and checks disjoint offset ranges without using
+the scoring geometry to compute the witnesses. It checks five public
+pair starts (0, 2, 4, 12, 22) and 100 additional deterministic pairs.
+
+The claim is about reusing the same **edge-relative offset**, not about
+replaying the same absolute SVG; the two edges can cross. A two-bin
+heuristic (nominal tiles and one tuned offset for each slope class) can
+pass without calculating the exact visible area. This task distinguishes
+a fixed adjustment from a slope-dependent one, not a heuristic from a
+general polygon-intersection algorithm.
+
+```bash
+uv run python -m spatial_harness_bench.paperfold.contrast_audit --output ./contrast-audit.json
+uv run python -m spatial_harness_bench.paperfold run --task pf02-contrast \
+  --seed 0 --pairs 1 --image <local-harness-image> --output ./contrast-pair \
   -- <harness> <file-agent-flags>
 ```
 

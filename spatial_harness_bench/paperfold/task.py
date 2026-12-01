@@ -17,6 +17,8 @@ from .model import (
     AREA_TASK,
     BAND_SCHEMA_VERSION,
     BAND_TASK,
+    CONTRAST_SCHEMA_VERSION,
+    CONTRAST_TASK,
     EDGE_SCHEMA_VERSION,
     EDGE_TASK,
     SCHEMA_VERSION,
@@ -30,12 +32,15 @@ from .model import (
 from .svg import MAX_SVG_BYTES, PALETTES
 from .template import (
     AREA_TEMPLATE_ID,
+    CONTRAST_TEMPLATE_ID,
     EDGE_TEMPLATE_ID,
     ENVELOPE_V1,
     Bounds,
     Point,
     area_depths,
     area_template,
+    contrast_depths,
+    contrast_template,
     edge_depths,
     edge_template,
 )
@@ -43,12 +48,14 @@ from .template import (
 PUBLIC_SEEDS = {"pf01": (0, 1, 10, 11, 13), "pf02": (0, 2, 5, 6, 7)}
 OFFLINE_SEEDS = range(1000, 1100)
 ORIENTATIONS = (((2, 0), (0, 2)), ((0, 2), (-2, 0)), ((-2, 0), (0, -2)), ((0, -2), (2, 0)))
-_FRACTION_TASKS = (BAND_TASK, AREA_TASK)
+_FRACTION_TASKS = (BAND_TASK, AREA_TASK, CONTRAST_TASK)
 _SLANTED_TASKS = (EDGE_TASK, *_FRACTION_TASKS)
 _WINDOW_TASKS = (WINDOW_TASK, *_SLANTED_TASKS)
 _EDGE_WINDOW: Bounds = (33, 38, 67, 47)
 _BAND_FRACTION = (0.45, 0.55)
 _AREA_FRACTIONS = ((0.18, 0.22), (0.78, 0.82))
+_CONTRAST_FRACTIONS = ((0.195, 0.205), (0.795, 0.805))
+_CONTRAST_LAYOUTS = (((41, 43, 45), (2, 3, 4, 5)), ((58, 59, 60), (28, 29)))
 _WINDOW_PROFILE = (("mark-a", "closed", True), ("mark-a", "open", False),
                    ("mark-b", "closed", None), ("mark-b", "open", True))
 _FRACTION_PROFILE = (("mark-a", "closed", True), ("mark-a", "open", False),
@@ -62,6 +69,7 @@ _PROFILES = {
     EDGE_TASK: _WINDOW_PROFILE,
     BAND_TASK: _FRACTION_PROFILE,
     AREA_TASK: _FRACTION_PROFILE,
+    CONTRAST_TASK: _FRACTION_PROFILE,
 }
 
 
@@ -149,7 +157,26 @@ def _area_instance(seed: int) -> Instance:
     ), template=area_template(mid - signed_half, mid + signed_half))
 
 
+def _contrast_instance(seed: int) -> Instance:
+    # Keep target band, orientations and slope sign fixed within each pair.
+    # The shallow and steep surveys require different area inversions.
+    sample = sha256(f"paperfold-v6:{CONTRAST_TASK}:{seed // 2}".encode("ascii")).digest()
+    midpoints, halfspans = _CONTRAST_LAYOUTS[seed % 2]
+    mid = midpoints[sample[9] % len(midpoints)]
+    signed_half = halfspans[sample[10] % len(halfspans)] * (1 if sample[8] % 2 == 0 else -1)
+    anchor = (_sample(sample, 3, 38, 46), _sample(sample, 5, 10, 16))
+    x_axis, y_axis = ORIENTATIONS[sample[2] % 4]
+    return Instance(CONTRAST_TASK, seed, (
+        _visible("mark-a", "closed", anchor, sample[1] % 4),
+        Requirement("mark-a", "open", False),
+        Requirement("mark-b", "closed", True, origin_visible_fraction_range=_CONTRAST_FRACTIONS[sample[7] % 2]),
+        Requirement("mark-b", "open", True, x_axis=x_axis, y_axis=y_axis, anchor_window=_EDGE_WINDOW),
+    ), template=contrast_template(mid - signed_half, mid + signed_half))
+
+
 def _schema_version(task: str) -> int:
+    if task == CONTRAST_TASK:
+        return CONTRAST_SCHEMA_VERSION
     if task == AREA_TASK:
         return AREA_SCHEMA_VERSION
     if task == BAND_TASK:
@@ -173,6 +200,8 @@ def make_instance(task: str, seed: int) -> Instance:
         return _band_instance(seed)
     if task == AREA_TASK:
         return _area_instance(seed)
+    if task == CONTRAST_TASK:
+        return _contrast_instance(seed)
     sample = sha256(f"paperfold-v1:{task}:{seed}".encode("ascii")).digest()
     if task == "pf01":
         # Every 1-mm tile lies within 2.5 mm of the anchor in each axis.
@@ -278,7 +307,8 @@ def _prompt(spec: dict) -> str:
         label = f"- {rule['marker']} in {rule['state']}:"
         if "origin_visible_fraction_range" in rule:
             low, high = rule["origin_visible_fraction_range"]
-            lines.append(f"{label} the origin tile must have {low:.0%}–{high:.0%} of its total area visible "
+            precision = ".1%" if spec["task"] == CONTRAST_TASK else ".0%"
+            lines.append(f"{label} the origin tile must have {low:{precision}}–{high:{precision}} of its total area visible "
                          "(inclusive). This replaces the default visibility rule for this marker in this "
                          "state: there is no visibility target for the x-tip and y-tip tiles, and no pose target.")
         elif not rule["visible"]:
@@ -351,6 +381,8 @@ def public_files(instance: Instance) -> dict[str, bytes]:
 
 
 def _template_id(task: str) -> str:
+    if task == CONTRAST_TASK:
+        return CONTRAST_TEMPLATE_ID
     if task == AREA_TASK:
         return AREA_TEMPLATE_ID
     return EDGE_TEMPLATE_ID if task in _SLANTED_TASKS else ENVELOPE_V1.id
@@ -364,7 +396,7 @@ def instance_json(instance: Instance) -> bytes:
     spec = {"schema_version": _schema_version(instance.task), "template_version": instance.template.id,
             "task": instance.task, "seed": instance.seed, "requirements": _requirements(instance)}
     if slanted:
-        depths = area_depths if instance.task == AREA_TASK else edge_depths
+        depths = {AREA_TASK: area_depths, CONTRAST_TASK: contrast_depths}.get(instance.task, edge_depths)
         spec["top_tip_depths"] = depths(instance.template)
     payload = _json(spec)
     load_instance(payload)  # Refuse to emit unrepresentable evaluator-only counterfactuals.
@@ -421,8 +453,12 @@ def load_instance(data: bytes) -> Instance:
             depths = spec["top_tip_depths"]
             if not isinstance(depths, list) or len(depths) != 2 or any(type(depth) is not int for depth in depths):
                 raise ValueError("invalid private top tip depths")
-            build = area_template if task == AREA_TASK else edge_template
+            build = {AREA_TASK: area_template, CONTRAST_TASK: contrast_template}.get(task, edge_template)
             template = build(*depths)
+            if task == CONTRAST_TASK:
+                midpoints, halfspans = _CONTRAST_LAYOUTS[spec["seed"] % 2]
+                if sum(depths) / 2 not in midpoints or abs(depths[0] - depths[1]) / 2 not in halfspans:
+                    raise ValueError("invalid private contrast top tip depths for seed")
         profile = _PROFILES[task]
         if not isinstance(spec["requirements"], list) or len(profile) != len(spec["requirements"]):
             raise ValueError("invalid private instance requirements")
@@ -441,8 +477,13 @@ def load_instance(data: bytes) -> Instance:
                 raise ValueError("invalid private instance requirement")
             if has_band:
                 band = _point(wire["origin_visible_fraction_range"], 0, 1)
-                expected = _AREA_FRACTIONS[spec["seed"] % 2] if task == AREA_TASK else _BAND_FRACTION
-                if band != expected:
+                if task == CONTRAST_TASK:
+                    allowed = _CONTRAST_FRACTIONS
+                elif task == AREA_TASK:
+                    allowed = (_AREA_FRACTIONS[spec["seed"] % 2],)
+                else:
+                    allowed = (_BAND_FRACTION,)
+                if band not in allowed:
                     raise ValueError("invalid private origin visibility band")
                 requirements.append(Requirement(marker, state, True, origin_visible_fraction_range=band))
                 continue

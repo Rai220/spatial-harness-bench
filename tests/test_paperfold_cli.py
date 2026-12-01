@@ -340,3 +340,29 @@ class PaperFoldCLITests(TestCase):
             self.assertEqual(specs[0]["panels"], specs[1]["panels"])
             self.assertEqual([s["requirements"][2]["origin_visible_fraction_range"] for s in specs],
                              [[0.18, 0.22], [0.78, 0.82]])
+
+    def test_contrast_uses_complete_pairs_with_a_shared_prompt(self):
+        with TemporaryDirectory() as temp, patch.object(cli, "randbits", return_value=615):
+            root = Path(temp) / "contrast"
+            inputs = []
+
+            def execute(**payload):
+                self.assertEqual(set(payload["files"]), PUBLIC)
+                inputs.append(payload["files"])
+                return SandboxResult(agent_error="fixture has no submission", error_code="missing_artifact")
+
+            with patch.object(cli, "execute", side_effect=execute):
+                self.assertEqual(cli.main(["run", "--task", "pf02-contrast", "--pairs", "1", "--image", "fixture",
+                                           "--output", str(root), "--", "fixture"]), 1)
+            manifest = json.loads((root / "manifest.json").read_bytes())
+            self.assertEqual((manifest["seed"], manifest["pair_count"], manifest["completed"]), (1230, 1, 2))
+            self.assertEqual(inputs[0]["prompt.txt"], inputs[1]["prompt.txt"])
+            self.assertNotEqual(inputs[0]["template.svg"], inputs[1]["template.svg"])
+            for index, bundle in enumerate(inputs):
+                spec = json.loads(bundle["task.json"])
+                self.assertEqual((spec["task"], spec["schema_version"]), ("pf02-contrast", 6))
+                self.assertNotIn("seed", spec)
+                self.assertNotIn("top_tip_depths", spec)
+                top = spec["panels"][-1]
+                span = abs(top["polygon_U"][2][1] - top["polygon_U"][3][1])
+                self.assertIn(span, (4, 6, 8, 10) if index == 0 else (56, 58))

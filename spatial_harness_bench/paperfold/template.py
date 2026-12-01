@@ -175,3 +175,32 @@ def area_depths(template: Template) -> tuple[int, int]:
     if type(left) is not int or type(right) is not int or template != area_template(left, right):
         raise ValueError("not a supported PaperFold area template")
     return left, right
+
+
+CONTRAST_TEMPLATE_ID = "envelope-contrast-v1"
+CONTRAST_PRINT_BOUNDS: Bounds = (-30, -90, 130, 112)
+
+
+def contrast_template(left_depth: int, right_depth: int) -> Template:
+    """Use one of two disjoint slopes, ordered by closed-view tip x=22,78."""
+    if type(left_depth) is not int or type(right_depth) is not int:
+        raise ValueError("invalid PaperFold contrast depths")
+    total = left_depth + right_depth
+    span = abs(right_depth - left_depth)
+    shallow = total in (82, 86, 90) and span in (4, 6, 8, 10)
+    steep = total in (116, 118, 120) and span in (56, 58)
+    if not (shallow or steep):
+        raise ValueError("invalid PaperFold contrast depths")
+    tips = ((78, -left_depth), (22, -right_depth))
+    top = replace(PANELS[-1], polygon=((5, 0), (95, 0), *tips))
+    return replace(ENVELOPE_V1, id=CONTRAST_TEMPLATE_ID, panels=PANELS[:-1] + (top,), print_bounds=CONTRAST_PRINT_BOUNDS)
+
+
+def contrast_depths(template: Template) -> tuple[int, int]:
+    """Extract depths only from a supported contrast template."""
+    if template.id != CONTRAST_TEMPLATE_ID or not template.panels or len(template.panels[-1].polygon) != 4:
+        raise ValueError("not a supported PaperFold contrast template")
+    left, right = (-point[1] for point in template.panels[-1].polygon[2:])
+    if type(left) is not int or type(right) is not int or template != contrast_template(left, right):
+        raise ValueError("not a supported PaperFold contrast template")
+    return left, right

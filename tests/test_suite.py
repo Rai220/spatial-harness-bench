@@ -25,7 +25,8 @@ class SuiteTest(unittest.TestCase):
         self.assertEqual(len([b for b in blocks if b.family == "svg_recall"]), 4)
         self.assertEqual([b.name for b in suite.select("building,svg_scenes.generated", blocks)],
                          ["svg_scenes.generated", "building"])
-        self.assertEqual(len({b.family for b in blocks}), 9 + any(b.mode == "geometry" for b in blocks))
+        self.assertEqual(len({b.family for b in blocks}),
+                         9 + any(b.mode == "geometry" for b in blocks) + any(b.family == "print3d" for b in blocks))
         self.assertEqual({b.family for b in blocks if b.mode == "session"},
                          {"maze", "adnd_memory", "adnd_expedition"})
         with self.assertRaises(ValueError):

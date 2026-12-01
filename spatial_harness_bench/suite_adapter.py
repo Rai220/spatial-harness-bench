@@ -28,6 +28,7 @@ FILE_OUTPUTS = {
     "ascii_recall": ("desc.txt", *(f"{i}.txt" for i in range(10))),
     "arcade_clips": ("clips.rix", "query.py"),
     "building": ("answer.json",),
+    "print3d": ("model.scad",),
     "adnd_route": ("answer.json",),
 }
 CAP = 64 * 1024 * 1024

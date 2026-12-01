@@ -9,6 +9,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+print3d = ["manifold3d>=3.5,<4", "numpy>=2,<3"]
 svg = [
     "cairosvg>=2.7,<3",
     "defusedxml>=0.7,<1",

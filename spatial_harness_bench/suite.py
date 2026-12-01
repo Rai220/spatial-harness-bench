@@ -43,6 +43,8 @@ def catalog():
     if importlib.util.find_spec("spatial_harness_bench.engineering_geometry") is not None:
         blocks.append(Block("engineering_geometry", "engineering_geometry", "geometry",
                             ("--family", "all", "--count", "5")))
+    if importlib.util.find_spec("manifold3d") is not None:
+        blocks.append(Block("print3d", "print3d", "file"))
     return blocks
 
 
@@ -63,12 +65,13 @@ def options(block, smoke, seed=None):
             "maze": ("--level", "1"),
             "adnd_expedition": ("--max-turns", "2"),
             "building": ("--level", "1"),
+            "print3d": ("--level", "1"),
             "svg_scenes.generated": (*block.options, "--per-tier", "1"),
             "engineering_geometry": ("--family", "add-core", "--count", "1"),
         }.get(block.name, block.options)
     if seed is not None and block.name in {
         "ascii_recall.assigned", "maze", "svg_recall.hard", "svg_recall.expert", "svg_recall.master",
-        "svg_scenes.generated", "adnd_route", "adnd_memory", "adnd_expedition", "engineering_geometry",
+        "svg_scenes.generated", "adnd_route", "adnd_memory", "adnd_expedition", "engineering_geometry", "print3d",
     }:
         selected += ("--seed", str(seed))
     return selected
@@ -97,6 +100,13 @@ def preflight(blocks, args, binary):
             raise ValueError("SVG Recall requires Tesseract with rus and eng")
     if any(block.family == "svg_scenes" for block in blocks):
         from .svg_scenes import __main__  # noqa: F401
+    if any(block.family == "print3d" for block in blocks):
+        from .print3d.grade import render
+        with TemporaryDirectory() as tmp:
+            try:
+                render(b"cube(1);", Path(tmp) / "probe.stl")
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from exc
     if args.network != "none" and docker_check("network", "inspect", "--format", "{{.Driver}} {{.Internal}}", args.network) != "bridge true":
         raise ValueError("the harness network must be a dedicated internal Docker bridge")
     image = docker_check("image", "inspect", "--format", "{{.Id}}", args.image)

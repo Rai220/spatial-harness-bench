@@ -1,0 +1,10 @@
+{
+  "task": "pf02",
+  "seed": 0,
+  "requirements": [
+    {"marker": "mark-a", "state": "closed", "visible": true, "anchor": [38, 35], "x_axis": [2, 0], "y_axis": [0, 2]},
+    {"marker": "mark-a", "state": "open", "visible": false},
+    {"marker": "mark-b", "state": "closed", "visible": false},
+    {"marker": "mark-b", "state": "open", "visible": true, "anchor": [62, 35], "x_axis": [2, 0], "y_axis": [0, 2]}
+  ]
+}

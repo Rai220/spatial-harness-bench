@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="211" viewBox="0 0 660 211" role="img">
+<title>PF03: one artwork above and beneath the dart</title>
+<rect width="660" height="211" rx="12" fill="#f9fbfe"/>
+<rect x="10.0" y="10" width="315.0" height="171" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel0"><rect x="115.70807" y="19" width="103.58385" height="153"/></clipPath>
+<g clip-path="url(#panel0)"><g transform="translate(167.5 19) scale(1.2076863)">
+<polygon points="0,0 -42.8852459,32.2622951 -21.4032787,42.9639344" fill="#cbd3d8"/>
+<polygon points="0,0 21.4032787,42.9639344 42.8852459,32.2622951" fill="#cbd3d8"/>
+<polygon points="0,0 0,122 -25.5737705,126.688525 -42.8852459,32.2622951" fill="#f6f4ef"/>
+<polygon points="0,0 42.8852459,32.2622951 25.5737705,126.688525 0,122" fill="#f6f4ef"/>
+<polygon points="19.6,71.1 20.5836066,71.2803279 20.4032787,72.2639344 19.4196721,72.0836066" fill="#e53935"/>
+<polygon points="21.5672131,71.4606557 22.5508197,71.6409836 22.3704918,72.6245902 21.3868852,72.4442623" fill="#43a047"/>
+<polygon points="19.2393443,73.0672131 20.2229508,73.247541 20.042623,74.2311475 19.0590164,74.0508197" fill="#1e88e5"/>
+</g></g>
+<circle cx="192.30245" cy="106.50644" r="7" fill="none" stroke="#355b80" stroke-width="1.3" stroke-dasharray="2 1.6"/>
+<text x="167.5" y="203" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="#203247">Top</text>
+<rect x="335.0" y="10" width="315.0" height="171" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel1"><rect x="440.70807" y="19" width="103.58385" height="153"/></clipPath>
+<g clip-path="url(#panel1)"><g transform="translate(492.5 19) scale(1.2076863)">
+<polygon points="0,0 -42.8852459,32.2622951 -25.5737705,126.688525 0,122" fill="#cbd3d8"/>
+<polygon points="0,0 0,122 25.5737705,126.688525 42.8852459,32.2622951" fill="#cbd3d8"/>
+<polygon points="0,0 -21.4032787,42.9639344 -42.8852459,32.2622951" fill="#f6f4ef"/>
+<polygon points="0,0 42.8852459,32.2622951 21.4032787,42.9639344" fill="#f6f4ef"/>
+<polygon points="22.2259016,30.935082 21.78,30.04 22.675082,29.5940984 23.1209836,30.4891803" fill="#8e24aa"/>
+<polygon points="24.0160656,30.0432787 23.5701639,29.1481967 24.4652459,28.7022951 24.9111475,29.597377" fill="#00acc1"/>
+<polygon points="23.1177049,32.7252459 22.6718033,31.8301639 23.5668852,31.3842623 24.0127869,32.2793443" fill="#fb8c00"/>
+</g></g>
+<circle cx="520.69281" cy="55.911778" r="7" fill="none" stroke="#355b80" stroke-width="1.3" stroke-dasharray="2 1.6"/>
+<text x="492.5" y="203" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="#203247">Bottom</text>
+</svg>

@@ -17,6 +17,7 @@ The project follows the structure of [Harness Bench Fast](https://github.com/ai-
 | <img src="docs/examples/rotation.svg" width="220" alt="Квадрат из четырёх клеток до и после поворота по часовой стрелке."> | **Повороты на поле SVG**<br>Модель следит за своими SVG-рисунками при сдвигах и поворотах. Где окажется парусник после поворота квадрата на 90° по часовой стрелке? |
 | <img src="docs/answers/opus-claude-code-20261121/shelf.svg" width="220" alt="Две кухонные полки с посудой и кофемолкой."> | **Вопросы по SVG-сценам**<br>Модель читает код готовой SVG-сцены. Что стоит под чайником и слева от бирюзовой кружки? |
 | <img src="docs/examples/replay.svg" width="220" alt="Общий счёт игроков за два клипа по 64 кадра. На границах клипов он равен 0, 6 и 15."> | **Монтажный индекс**<br>Модель строит индекс игровых клипов по 64 кадра. В каком из двух отрезков сильнее вырос общий счёт игроков? |
+| <img src="docs/examples/paperfold/overview.svg" width="220" alt="Три примера PaperFold: сложенный самолётик, полоса на стыке граней и развёртка коробки."> | **[PaperFold](spatial_harness_bench/paperfold/README.md)**<br>Агент размещает печать на развёртке так, чтобы она была видна после сгибов, или проектирует развёртку коробки. |
 
 Ещё пять задач посвящены одному [многоэтажному дому](#building). Модель читает описания этажей, находит соседей по вертикали и выбирает трассу воздуховода. В [AD&DBench](#adnd) модель ищет дешёвый путь, запоминает поручение и проходит экспедицию.
 
@@ -64,6 +65,34 @@ The project follows the structure of [Harness Bench Fast](https://github.com/ai-
 ### Установка
 
 Нужны Python 3.12+ и [uv](https://docs.astral.sh/uv/). Морфологический словарь pymorphy3 входит в основные зависимости. Задачи 03 и 04 дополнительно требуют extra `svg`, библиотеку Cairo и Tesseract с языками `rus` и `eng`. На Debian/Ubuntu это пакеты `libcairo2`, `tesseract-ocr`, `tesseract-ocr-rus` и `tesseract-ocr-eng`. Полный набор тестов запускается командой `uv run --extra svg python -m unittest discover -s tests -v`.
+
+### Общая команда и PaperFold
+
+`uv run python -m spatial_harness_bench --help` перечисляет семейства задач.
+Для параметров отдельного раннера добавьте, например, `building --help` или
+`paperfold run --help`. Общая команда передаёт параметры штатному CLI
+семейства, не меняя его поведение; прямые вызовы
+`python -m spatial_harness_bench.<семейство>` по-прежнему работают.
+
+[PaperFold](spatial_harness_bench/paperfold/README.md) — отдельное файловое
+семейство: печатная разметка на сложенных фигурах и построение развёртки коробки.
+Оно не изменяет общий балл лидерборда. Раннер проверяет заданные дискретные
+геометрические состояния, а не физическую сборку макета.
+
+```bash
+uv run python -m spatial_harness_bench paperfold generate --task pf03 --seed 0 \
+  --public-dir runs/dart-public --private-dir runs/dart-private
+
+uv run python -m spatial_harness_bench paperfold run --task spatial --seed 0 --count 2 \
+  --image <локальный-образ-харнеса> --output runs/paperfold-spatial -- <харнес> <аргументы>
+```
+
+Для `run` можно выбрать одну задачу, список через запятую (например,
+`--task pf03,pf04`), `spatial` (PF03–PF07) или `suite` (все задачи PaperFold
+с вариантами). Прежний `--task all` по-прежнему запускает только PF01 и PF02.
+`--count` задаёт число случаев **на задачу**; `--pairs` доступен для одной
+парной задачи. Подготовка входов, формат SVG и изоляция описаны в
+[документации PaperFold](spatial_harness_bench/paperfold/README.md).
 
 ### Как запускать на разных харнесах
 

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="158" viewBox="0 0 660 158" role="img">
+<title>PaperFold: a folded dart, continuous print through a seam, and a box net</title>
+<rect width="660" height="158" rx="12" fill="#f9fbfe"/>
+<rect x="7.0" y="7" width="210.0" height="144" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel0"><rect x="69.347826" y="16" width="85.304348" height="126"/></clipPath>
+<g clip-path="url(#panel0)"><g transform="translate(112 16) scale(0.99456521)">
+<polygon points="0,0 -42.8852459,32.2622951 -25.5737705,126.688525 0,122" fill="#cbd3d8"/>
+<polygon points="0,0 0,122 25.5737705,126.688525 42.8852459,32.2622951" fill="#cbd3d8"/>
+<polygon points="0,0 -21.4032787,42.9639344 -42.8852459,32.2622951" fill="#f6f4ef"/>
+<polygon points="0,0 42.8852459,32.2622951 21.4032787,42.9639344" fill="#f6f4ef"/>
+<polygon points="22.2259016,30.935082 21.78,30.04 22.675082,29.5940984 23.1209836,30.4891803" fill="#8e24aa"/>
+<polygon points="24.0160656,30.0432787 23.5701639,29.1481967 24.4652459,28.7022951 24.9111475,29.597377" fill="#00acc1"/>
+<polygon points="23.1177049,32.7252459 22.6718033,31.8301639 23.5668852,31.3842623 24.0127869,32.2793443" fill="#fb8c00"/>
+</g></g>
+<rect x="225.0" y="7" width="210.0" height="144" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel1"><rect x="256.5" y="16" width="147" height="126"/></clipPath>
+<g clip-path="url(#panel1)"><g transform="translate(330 16) scale(10.5)">
+<rect x="-10" y="0" width="10" height="26" fill="#f5f5f5" stroke="#333" stroke-width=".1"/>
+<rect x="0" y="0" width="44" height="26" fill="#f5f5f5" stroke="#333" stroke-width=".1"/>
+<line x1="0" x2="0" y1="0" y2="26" stroke="#333" stroke-width=".2" stroke-dasharray=".5 .5"/>
+<polygon fill="#2166ac" points="-4,3.2 -0,4.2 -0,5.2 -4,4.2"/>
+<polygon fill="#2166ac" points="4,6.2 0,5.2 0,4.2 4,5.2"/>
+</g></g>
+<rect x="443.0" y="7" width="210.0" height="144" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel2"><rect x="457" y="24.132353" width="182" height="109.73529"/></clipPath>
+<g clip-path="url(#panel2)"><g transform="translate(455.66176 22.794118) scale(1.3382353)">
+<rect x="29" y="69" width="80" height="12" fill="#f0ede7"/>
+<rect x="109" y="29" width="28" height="12" fill="#f0ede7"/>
+<rect x="29" y="1" width="80" height="28" fill="#f0ede7"/>
+<rect x="29" y="41" width="80" height="28" fill="#f0ede7"/>
+<rect x="29" y="29" width="80" height="12" fill="#f0ede7"/>
+<rect x="1" y="29" width="28" height="12" fill="#f0ede7"/>
+<rect x="27" y="12" width="2" height="6" fill="#d5e5f0"/>
+<rect x="109" y="12" width="2" height="6" fill="#d5e5f0"/>
+<rect x="27" y="52" width="2" height="6" fill="#d5e5f0"/>
+<rect x="109" y="52" width="2" height="6" fill="#d5e5f0"/>
+<rect x="27" y="69" width="2" height="6" fill="#d5e5f0"/>
+<rect x="109" y="69" width="2" height="6" fill="#d5e5f0"/>
+<rect x="66" y="81" width="6" height="2" fill="#d5e5f0"/>
+<line x1="29" y1="1" x2="109" y2="1" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="12" x2="29" y2="12" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="12" x2="111" y2="12" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="18" x2="29" y2="18" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="18" x2="111" y2="18" stroke="#222" stroke-width=".2"/>
+<line x1="1" y1="29" x2="29" y2="29" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="29" x2="137" y2="29" stroke="#222" stroke-width=".2"/>
+<line x1="1" y1="41" x2="29" y2="41" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="41" x2="137" y2="41" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="52" x2="29" y2="52" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="52" x2="111" y2="52" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="58" x2="29" y2="58" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="58" x2="111" y2="58" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="69" x2="29" y2="69" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="69" x2="111" y2="69" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="75" x2="29" y2="75" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="75" x2="111" y2="75" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="81" x2="66" y2="81" stroke="#222" stroke-width=".2"/>
+<line x1="72" y1="81" x2="109" y2="81" stroke="#222" stroke-width=".2"/>
+<line x1="66" y1="83" x2="72" y2="83" stroke="#222" stroke-width=".2"/>
+<line x1="1" y1="29" x2="1" y2="41" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="12" x2="27" y2="18" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="52" x2="27" y2="58" stroke="#222" stroke-width=".2"/>
+<line x1="27" y1="69" x2="27" y2="75" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="1" x2="29" y2="12" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="18" x2="29" y2="29" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="41" x2="29" y2="52" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="58" x2="29" y2="69" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="75" x2="29" y2="81" stroke="#222" stroke-width=".2"/>
+<line x1="66" y1="81" x2="66" y2="83" stroke="#222" stroke-width=".2"/>
+<line x1="72" y1="81" x2="72" y2="83" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="1" x2="109" y2="12" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="18" x2="109" y2="29" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="41" x2="109" y2="52" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="58" x2="109" y2="69" stroke="#222" stroke-width=".2"/>
+<line x1="109" y1="75" x2="109" y2="81" stroke="#222" stroke-width=".2"/>
+<line x1="111" y1="12" x2="111" y2="18" stroke="#222" stroke-width=".2"/>
+<line x1="111" y1="52" x2="111" y2="58" stroke="#222" stroke-width=".2"/>
+<line x1="111" y1="69" x2="111" y2="75" stroke="#222" stroke-width=".2"/>
+<line x1="137" y1="29" x2="137" y2="41" stroke="#222" stroke-width=".2"/>
+<line x1="29" y1="29" x2="109" y2="29" stroke="#2166ac" stroke-dasharray="1 1" stroke-width=".2"/>
+<line x1="29" y1="41" x2="109" y2="41" stroke="#2166ac" stroke-dasharray="1 1" stroke-width=".2"/>
+<line x1="29" y1="29" x2="29" y2="41" stroke="#2166ac" stroke-dasharray="1 1" stroke-width=".2"/>
+<line x1="109" y1="29" x2="109" y2="41" stroke="#2166ac" stroke-dasharray="1 1" stroke-width=".2"/>
+<line x1="29" y1="69" x2="109" y2="69" stroke="#2166ac" stroke-dasharray="1 1" stroke-width=".2"/>
+<rect x="68.5" y="34.6" width="1" height="1" fill="#e53935"/>
+<rect x="66.5" y="34.6" width="1" height="1" fill="#43a047"/>
+<rect x="68.5" y="32.6" width="1" height="1" fill="#1e88e5"/>
+</g></g>
+</svg>

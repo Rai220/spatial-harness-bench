@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160mm" height="154mm" viewBox="-30 -42 160 154">
+  <g id="mark-a">
+    <rect x="61.5" y="-35.5" width="1" height="1" fill="#e53935"/>
+    <rect x="59.5" y="-35.5" width="1" height="1" fill="#43a047"/>
+    <rect x="61.5" y="-37.5" width="1" height="1" fill="#1e88e5"/>
+  </g>
+  <g id="mark-b">
+    <rect x="37.5" y="104.5" width="1" height="1" fill="#8e24aa"/>
+    <rect x="35.5" y="104.5" width="1" height="1" fill="#00acc1"/>
+    <rect x="37.5" y="102.5" width="1" height="1" fill="#fb8c00"/>
+  </g>
+</svg>

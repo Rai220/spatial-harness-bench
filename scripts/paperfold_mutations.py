@@ -22,6 +22,7 @@ PF03_UNIT = "test_paperfold_pf03_oracle.py"
 PF04_UNIT = "test_paperfold_pf04_geometry.py"
 PF05_LAYOUT_UNIT = "test_paperfold_pf05_layout.py"
 DEPTH_UNIT = "test_paperfold_depth.py"
+PF06_LAYOUT_UNIT = "test_paperfold_pf06_layout.py"
 PF07_FLAT_UNIT = "test_paperfold_pf07_flat.py"
 PF07_SPATIAL_UNIT = "test_paperfold_pf07_spatial.py"
 
@@ -176,6 +177,18 @@ PF07_SPATIAL_MUTATIONS = {
 }
 
 
+PF06_LAYOUT_MUTATIONS = {
+    "pf06_ignore_latest_reverse_fold": (
+        "pf06_layout.py", "atlas.poses[min(11, step) - 1]", "atlas.poses[min(10, step) - 1]",
+        "test_opposite_wing_lifts_and_intermediate_material_witness",
+    ),
+    "pf06_keep_front_stack_on_back": (
+        "pf06_layout.py", "sign * layer", "layer",
+        "test_complete_proof_patches_change_visibility_not_just_centers",
+    ),
+}
+
+
 def test(root: Path, unit: str, selector: str) -> subprocess.CompletedProcess:
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
@@ -188,6 +201,7 @@ def run() -> dict:
     groups = ((UNIT, MUTATIONS), (WINDOW_UNIT, WINDOW_MUTATIONS), (BAND_UNIT, BAND_MUTATIONS),
               (PF03_UNIT, PF03_MUTATIONS), (PF04_UNIT, PF04_MUTATIONS),
               (PF05_LAYOUT_UNIT, PF05_LAYOUT_MUTATIONS), (DEPTH_UNIT, DEPTH_MUTATIONS),
+              (PF06_LAYOUT_UNIT, PF06_LAYOUT_MUTATIONS),
               (PF07_FLAT_UNIT, PF07_FLAT_MUTATIONS), (PF07_SPATIAL_UNIT, PF07_SPATIAL_MUTATIONS))
     targets = [(unit, name, mutation) for unit, group in groups for name, mutation in group.items()]
     for unit, name, (file, old, new, selector) in targets:

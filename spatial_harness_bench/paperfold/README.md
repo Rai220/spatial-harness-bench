@@ -1,6 +1,18 @@
-# PaperFold V0 — inverse decoration
+# PaperFold — digital folding and print placement
 
-This is a standalone Spatial Harness Bench pilot, not a geometry-generation or paper-engineering benchmark. PF01 evaluates one marker in the closed view. PF02 evaluates **the same submitted print layer** in two states: A is visible only while closed; B is visible only while open. OCR, fold trajectories, thickness, adhesives, physical buildability and a leaderboard are out of scope.
+PaperFold is a standalone Spatial Harness Bench pilot. PF01–PF06 place print
+on supplied geometry; PF07 asks the agent to construct a box net. The tasks
+evaluate idealized geometry, not physical buildability, fold trajectories,
+paper thickness, or adhesives. OCR and a leaderboard are out of scope.
+
+PF01 evaluates one marker in the closed view. PF02 evaluates **the same
+submitted print layer** in two states: A is visible only while closed; B is
+visible only while open.
+
+<img src="../../docs/examples/paperfold/pf01-pf02.svg" width="660" alt="PF01 closed envelope, then two views of PF02: closed with mark A and open with mark B.">
+
+*Public seed 0 for both tasks. The dashed rings in these illustrations
+locate small printed marks; the rings are not graded artwork.*
 
 ## Files and coordinates
 
@@ -284,6 +296,10 @@ uv run python -m spatial_harness_bench.paperfold run --task pf02-contrast \
 
 ## PF03 — mark a fixed folded dart
 
+<img src="../../docs/examples/paperfold/pf03.svg" width="660" alt="The paper dart from above and beneath, with a different visible mark from the same layer in each view.">
+
+*Public seed 0: the two views expose different marks on the same print layer.*
+
 PF03 is an opt-in spatial inverse-decoration task (task/instance schema 7,
 template `dart-v1`). The agent receives one 96 × 120 mm flat sheet and its
 five directed creases, nested fold operations, two orthographic cameras, and
@@ -322,6 +338,10 @@ composition from a chronological reordering that changes a checkpoint
 but leaves the same final local angles.
 
 ## PF04 — align two stripes across a box seam
+
+<img src="../../docs/examples/paperfold/pf04.svg" width="660" alt="A developed view and a close-up of a blue stripe continuing across the common edge.">
+
+*Public seed 0: a developed seam and a close-up of the aligned stripe.*
 
 PF04 (task/instance schema 8, template `box-net-v1`) gives a trusted net
 for a six-face rectangular box. Length, width and height vary; no redesign
@@ -364,6 +384,10 @@ assembly, not material thickness, manufacturing or collision clearance.
 
 ## PF05 — visibility through three states of a fortune-teller
 
+<img src="../../docs/examples/paperfold/pf05.svg" width="660" alt="Aperture B at the same camera for the hidden and visible pair arms, and a separate flap reveal view.">
+
+*Public pair, seeds 0 and 1: opposite visibility requirements at aperture B; the third panel shows the separate flap reveal for seed 1.*
+
 PF05 (schema 9, `gadget-v1`) models one uncut 800 × 800 mm square in
 ideal zero-thickness geometry. The task describes the double-blintz
 material chart: first corners down, then diamond tips up. The packet Q
@@ -405,6 +429,10 @@ verified for the supplied poses. No physical mock-up or dynamic
 finger-operated folding trajectory has been verified.
 
 ## PF06 — color zones in a crane material atlas
+
+<img src="../../docs/examples/paperfold/pf06.png" width="660" alt="An intermediate petal-back view and the two final camera views, with rings around the visible color patches.">
+
+*Public seed 0: one intermediate and two final atlas views. The colored rings locate the tiny paint patches.*
 
 PF06 (schema 10, `crane-v1`) supplies a 200 × 200 mm source sheet with
 144 stable material atoms, **precomputed affine charts and layer orders**
@@ -453,6 +481,10 @@ outside this implementation. Physical paper, material thickness and a
 collision-free continuous trajectory have not been verified.
 
 ## PF07 — construct a box on finite stock
+
+<img src="../../docs/examples/paperfold/pf07.svg" width="660" alt="Two accepted box nets for the same sheet, with a belt layout on the left and a cross on the right.">
+
+*Public wide-stock seed 1: both nets meet the same box requirements. Blue tabs and dashed hinges are drawn by the canonical net preview.*
 
 PF07 (schema 11, `stock-v1`) supplies an empty stock sheet, outside box
 dimensions, tab contact minima, an actual cut-area budget, and one

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="211" viewBox="0 0 660 211" role="img">
+<title>PF04: artwork across the common edge</title>
+<rect width="660" height="211" rx="12" fill="#f9fbfe"/>
+<rect x="10.0" y="10" width="315.0" height="171" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel0"><rect x="24" y="26.407407" width="287" height="138.18519"/></clipPath>
+<g clip-path="url(#panel0)"><g transform="translate(77.148148 26.407407) scale(5.3148148)">
+<rect x="-10" y="0" width="10" height="26" fill="#f5f5f5" stroke="#333" stroke-width=".1"/>
+<rect x="0" y="0" width="44" height="26" fill="#f5f5f5" stroke="#333" stroke-width=".1"/>
+<line x1="0" x2="0" y1="0" y2="26" stroke="#333" stroke-width=".2" stroke-dasharray=".5 .5"/>
+<polygon fill="#2166ac" points="-4,3.2 -0,4.2 -0,5.2 -4,4.2"/>
+<polygon fill="#2166ac" points="4,6.2 0,5.2 0,4.2 4,5.2"/>
+</g></g>
+<text x="167.5" y="203" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="#203247">Developed seam</text>
+<rect x="335.0" y="10" width="315.0" height="171" rx="10" fill="#dbe8f3" stroke="#b9cbdc"/>
+<clipPath id="panel1"><rect x="403.25" y="19" width="178.5" height="153"/></clipPath>
+<g clip-path="url(#panel1)"><g transform="translate(492.5 19) scale(12.75)">
+<rect x="-10" y="0" width="10" height="26" fill="#f5f5f5" stroke="#333" stroke-width=".1"/>
+<rect x="0" y="0" width="44" height="26" fill="#f5f5f5" stroke="#333" stroke-width=".1"/>
+<line x1="0" x2="0" y1="0" y2="26" stroke="#333" stroke-width=".2" stroke-dasharray=".5 .5"/>
+<polygon fill="#2166ac" points="-4,3.2 -0,4.2 -0,5.2 -4,4.2"/>
+<polygon fill="#2166ac" points="4,6.2 0,5.2 0,4.2 4,5.2"/>
+</g></g>
+<text x="492.5" y="203" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="600" fill="#203247">Seam detail</text>
+</svg>

@@ -111,6 +111,36 @@ class Drawings(unittest.TestCase):
                 vertices = set("".join(panels))
                 self.assertEqual(len(vertices) - len(incidence) + len(panels), 2)
 
+    def test_sculpture_seed_that_exhausts_random_partitions(self):
+        from spatial_harness_bench.print3d.parts import puzzle
+
+        case = suite(13625038094923460470, 8)[0]
+        # Decode the submitted orientations and all three views from the public
+        # instructions. They must determine the exact piece sent to the grader.
+        labels = {}
+        rows = re.findall(r"^[.A-F]{4,5}$", case.prompt, re.M)
+        self.assertEqual(len(rows), 12)
+        for i, row in enumerate(rows):
+            for col, label in enumerate(row):
+                if label != ".":
+                    xyz = ((col, 0, 3 - i) if i < 4 else
+                           (4, col, 7 - i) if i < 8 else (col, 11 - i, 3))
+                    self.assertEqual(labels.setdefault(xyz, label), label)
+        placements = []
+        for tag, record in re.findall(r"^([A-E]) = ([0-9 ]+)$", case.prompt, re.M):
+            shape = [tuple(map(int, voxel)) for voxel in record.split()]
+            wanted = puzzle.mask(p for p, label in labels.items() if label == tag)
+            placements.append(puzzle.place(puzzle.orientations(shape), wanted, puzzle.mask(labels) ^ wanted))
+        self.assertEqual(len(placements), 5)
+        solutions, visits = puzzle.solve(placements)
+        self.assertLess(visits, 20000)
+        pitch = int(re.search(r"шаг (\d+) мм", case.prompt)[1])
+        starts = re.findall(r"translate\(\[(\d+),(\d+),(\d+)\]\)", case.reference)
+        ref = {tuple(int(n) // pitch for n in point) for point in starts}
+        self.assertTrue(ref)
+        self.assertEqual(solutions, {puzzle.mask(ref)})
+        self.assertNotEqual(case.mutant, case.reference)
+
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("openscad", "bwrap", "prlimit"))
                      and all(importlib.util.find_spec(mod) for mod in ("manifold3d", "numpy")),

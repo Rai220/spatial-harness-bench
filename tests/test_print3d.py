@@ -181,6 +181,24 @@ class MeshGrading(unittest.TestCase):
                             self.assertIn("extra_mm3", result, result)
                             self.assertEqual(result["score"], expected, result)
 
+    def test_exact_slabs_at_inclusive_volume_limit(self):
+        from spatial_harness_bench.print3d.grade import grade
+
+        # All coordinates, including one binary32 step at the far face, survive STL export exactly.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            source = out / "model.scad"
+            for origin, delta, expected in (
+                (0, 0.125 - 2**-21, 1), (0, 0.125, 1), (0, 0.125 + 2**-21, 0), (65, 0.125, 1),
+            ):
+                with self.subTest(origin=origin, delta=delta):
+                    reference = f"translate([{origin},{origin},{origin}]) cube(4);"
+                    source.write_text(f"translate([{origin + delta},{origin},{origin}]) cube(4);")
+                    result = grade(Case(1, "slabs", "", reference, "", tolerance=2), source, out)
+                    self.assertEqual(result["score"], expected)
+                    for key in ("missing_mm3", "extra_mm3"):
+                        self.assertAlmostEqual(result[key], 16 * delta, delta=1e-12)
+
     def test_accepts_alternative_construction_and_measures_small_volume(self):
         from spatial_harness_bench.print3d.grade import grade
 

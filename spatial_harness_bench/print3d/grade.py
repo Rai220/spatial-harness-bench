@@ -13,6 +13,8 @@ import numpy as np
 
 MAX_SOURCE = 512 * 1024
 MAX_TRIANGLES = 250_000
+# A translated, binary-exact 2 mm³ slab can sum to 2.000000000000284 mm³.
+VOLUME_ROUNDOFF_MM3 = 1e-12
 
 
 class InvalidModel(ValueError):
@@ -127,5 +129,6 @@ def grade(case, submission, output):
         if not np.isfinite(volumes).all():
             raise RuntimeError("The mesh comparison returned a nonfinite volume")
         volumes = [max(0.0, volume) for volume in volumes]
-        return {"score": int(max(volumes) <= case.tolerance), "missing_mm3": volumes[0],
+        passed = max(volumes) <= case.tolerance + VOLUME_ROUNDOFF_MM3
+        return {"score": int(passed), "missing_mm3": volumes[0],
                 "extra_mm3": volumes[1], "tolerance_mm3": case.tolerance}

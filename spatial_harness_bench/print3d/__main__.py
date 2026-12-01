@@ -8,8 +8,7 @@ import sys
 from pathlib import Path
 
 from spatial_harness_bench.gateway import GatewayError, run_stage
-from .advanced import advanced_cases
-from .basic import basic_cases
+from .tasks import cases as make_cases
 
 
 def main():
@@ -28,8 +27,7 @@ def main():
         parser.error("provide a harness command after -- or use --grade")
     from .grade import grade
     seed = args.seed if args.seed is not None else secrets.randbits(63)
-    cases = [case for case in basic_cases(seed) + advanced_cases(seed)
-             if args.level is None or args.level == case.level]
+    cases = make_cases(seed, args.level)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     scores = []
@@ -39,7 +37,7 @@ def main():
         room.mkdir(parents=True)
         prompt = case.instructions()
         (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
-        result = {"task": "print3d", "version": 1, "seed": seed, "level": case.level,
+        result = {"task": "print3d", "version": 2, "seed": seed, "level": case.level,
                   "name": case.name, "max_score": 1,
                   "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
         try:
@@ -53,7 +51,7 @@ def main():
         (folder / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         scores.append(result["score"])
     complete = all(score is not None for score in scores)
-    summary = {"task": "print3d", "version": 1, "seed": seed, "max_score": len(scores),
+    summary = {"task": "print3d", "version": 2, "seed": seed, "max_score": len(scores),
                "score": sum(scores) if complete else None, "status": "complete" if complete else "error",
                "levels": {str(case.level): score for case, score in zip(cases, scores)}}
     (output / "result.json").write_text(json.dumps(summary, indent=2) + "\n")

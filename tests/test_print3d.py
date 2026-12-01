@@ -1,19 +1,18 @@
+from collections import Counter, defaultdict
+from itertools import combinations, product
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from spatial_harness_bench.print3d.advanced import advanced_cases
-from spatial_harness_bench.print3d.basic import basic_cases
+from spatial_harness_bench.print3d.tasks import cases as suite
 from spatial_harness_bench.print3d.case import Case
-
-
-def suite(seed):
-    return basic_cases(seed) + advanced_cases(seed)
 
 
 class Drawings(unittest.TestCase):
@@ -28,6 +27,89 @@ class Drawings(unittest.TestCase):
                 self.assertNotEqual(case.mutant, case.reference)
                 self.assertNotIn(case.reference, case.instructions())
                 self.assertIn("model.scad", case.instructions())
+
+    def test_third_view_resolves_a_depth_reflection(self):
+        # Recover only from the supplied manufacturing drawing and its catalogue.
+        # All projected creases must be covered by ink; these necessary conditions
+        # alone suffice to leave one height field.
+        for seed in (17, 39):
+            with self.subTest(seed=seed):
+                prompt = suite(seed, 1)[0].prompt
+                levels = tuple(map(int, re.search(r"высот Z = ([\d, ]+) мм", prompt)[1].split(", ")))
+                sheet = ET.fromstring(prompt[prompt.index("<svg"):])
+                paths = sheet.findall("{*}path")
+                bars = sorted((float(x), float(width) / 10) for path in paths
+                              for x, width in re.findall(r"^M([\d.]+),[\d.]+h([\d.]+)m", path.get("d", "")))
+                self.assertEqual(len(bars), 3)
+                views = []
+                for i, (left, scale) in enumerate(bars):
+                    right = bars[i + 1][0] if i + 1 < len(bars) else float("inf")
+                    segments = []
+                    for path in paths:
+                        if path.get("stroke") != "black" or (i == 0 and "stroke-dasharray" in path.attrib):
+                            continue
+                        for raw in re.findall(r"M([\d.]+),([\d.]+)L([\d.]+),([\d.]+)", path.get("d")):
+                            x, y, X, Y = map(float, raw)
+                            if left <= min(x, X) and max(x, X) < right:
+                                segments.append(((x, y), (X, Y)))
+                    bottom = max(y for line in segments for _, y in line)
+                    views.append([tuple(((x - left) / scale, (bottom - y) / scale) for x, y in line)
+                                  for line in segments])
+                plan, front, side = views
+                width, depth = (max(p[k] for line in plan for p in line) for k in (0, 1))
+                rim = max(z for line in front for _, z in line)
+                xy = [(i * width / 4, j * depth / 4) for j in range(5) for i in range(5)]
+
+                def covered(lines, a, b):
+                    if a == b:
+                        return True
+                    for (x, y), (X, Y) in lines:
+                        if all(abs((X - x) * (v - y) - (Y - y) * (u - x)) < 1e-6
+                               and min(x, X) <= u <= max(x, X) and min(y, Y) <= v <= max(y, Y)
+                               for u, v in (a, b)):
+                            return True
+                    return False
+
+                edges = [(a, b) for a, b in combinations(range(25), 2)
+                         if max(abs(a % 5 - b % 5), abs(a // 5 - b // 5)) == 1 and covered(plan, xy[a], xy[b])]
+                domains = [(rim,) if i % 5 in (0, 4) or i // 5 in (0, 4) else levels for i in range(25)]
+                allowed = defaultdict(list)
+                for a, b in edges:
+                    pairs = {(u, v) for u, v in product(domains[a], domains[b])
+                             if all(covered(lines, (xy[a][k], u), (xy[b][k], v))
+                                    for k, lines in enumerate((front, side)))}
+                    allowed[b].append((a, pairs))
+                partial = [()]
+                for i, domain in enumerate(domains):
+                    partial = [row + (z,) for row in partial for z in domain
+                               if all((row[j], z) in pairs for j, pairs in allowed[i])]
+                self.assertEqual(len(partial), 1)
+                roof, = partial
+                reflect = [5 * (4 - i // 5) + i % 5 for i in range(25)]
+                twin = tuple(roof[j] for j in reflect)
+                self.assertNotEqual(roof, twin)
+                self.assertEqual(set(edges), {tuple(sorted((reflect[a], reflect[b]))) for a, b in edges})
+
+                def projected(heights, k):
+                    return {tuple(sorted(((xy[a][k], heights[a]), (xy[b][k], heights[b])))) for a, b in edges}
+
+                self.assertEqual(projected(roof, 0), projected(twin, 0))
+                self.assertNotEqual(projected(roof, 1), projected(twin, 1))
+
+    def test_lamp_panels_agree_on_a_closed_measured_shell(self):
+        for seed in (17, 39):
+            with self.subTest(seed=seed):
+                prompt = suite(seed, 2)[0].prompt
+                panels = re.search(r"Наружные панели \(три вершины каждой\): ([A-Z ]+)\.", prompt)[1].split()
+                incidence = Counter("".join(sorted(edge)) for panel in panels for edge in combinations(panel, 2))
+                measured = dict(re.findall(r"\b([A-Z]{2})=(\d+)\b", prompt))
+                self.assertEqual(set(incidence), set(measured))
+                self.assertEqual(set(incidence.values()), {2})
+                for panel in panels:
+                    a, b, c = (int(measured["".join(sorted(edge))]) for edge in combinations(panel, 2))
+                    self.assertGreater(4 * a * b, (a + b - c) ** 2, f"degenerate panel {panel}")
+                vertices = set("".join(panels))
+                self.assertEqual(len(vertices) - len(incidence) + len(panels), 2)
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("openscad", "bwrap", "prlimit"))

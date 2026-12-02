@@ -10,9 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 REPO = "https://github.com/Rai220/spatial-harness-bench"
 SITE = "https://krestnikov.org/spatial-harness-bench/"
-METHOD = "Четыре блока с ASCII, лабиринтами и SVG дают по 22 балла. Аркада даёт 1 балл, пять задач по дому — до 5. В AD&DBench четыре карты, поручение на память и экспедиция дают ещё до 6 баллов."
-EXAMPLE_INTRO = "В пяти задачах модель работает с рисунками, комнатами лабиринта и записью игры. Попробуйте ответить на вопросы по иллюстрациям."
+METHOD = ("Прежняя общая оценка даёт до 90 баллов. Десять заданий по 3D-печати добавляют "
+          "по одному баллу за каждую принятую деталь. В столбце «Харнес» отдельно отмечены "
+          "связки, где 3D-печать измерялась на другом харнесе или его версии.")
+EXAMPLE_INTRO = "Модель работает с рисунками, комнатами лабиринта, записью игры и чертежами деталей."
 EXAMPLES = (
+    ("3D-печать", "examples/print3d-duct.png", "Развёртка шаблона наклонной врезки в воздуховод.",
+     "Модель по размерам строит OpenSCAD-файл шаблона. Что делать с вырезом, если он пересекает шов?",
+     "Разделить вырез между противоположными краями развёртки, чтобы после сборки части сошлись."),
+
     ("ASCII-рисунки", "examples/ascii.svg", "Два рисунка из символов, сделанные GPT-6.2 Astra.",
      "Модель рисует десять предметов, а в новой сессии узнаёт их по силуэтам. Какие два предмета нарисовала Astra?",
      "Парусник и кактус."),
@@ -57,7 +63,7 @@ def ranking(paths):
                   "maze_suite_seed", "max_score"):
         if any(run[field] != runs[0][field] for run in runs):
             raise ValueError(f"Несопоставимые условия замера: {field}")
-    if runs[0]["max_score"] != 100 or runs[0]["scoring_version"] != "spatial-macro-v4":
+    if runs[0]["max_score"] != 100 or runs[0]["scoring_version"] != "spatial-macro-v5":
         raise ValueError("Неизвестная шкала лидерборда.")
     configurations = {(r["display_model"], r.get("harness"), r.get("provider_label")) for r in runs}
     if len(configurations) != len(runs):
@@ -83,6 +89,9 @@ def table(rows):
         harness = f'{run["harness"]} {run["harness_version"]}'
         if provider := run.get("provider_label"):
             harness += f" · {provider}"
+        print3d_harness = run.get("print3d_harness")
+        if print3d_harness and print3d_harness != harness:
+            harness += f" / 3D · {print3d_harness}"
         value = run["overall_score"]
         score = f"{value:.2f}".replace(".", ",")
         html_label = escape(label)

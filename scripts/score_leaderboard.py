@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import mean
 
-SCORING_VERSION = "spatial-macro-v4"
+SCORING_VERSION = "spatial-macro-v5"
 
 
 def fraction(result, maximum, statuses=("complete",)):
@@ -40,7 +40,21 @@ def overall_score(scores, additional_scores=None):
     return hundredths / 100
 
 
-def public_summary(report):
+def add_print3d(summary, run):
+    if summary["scoring_version"] != "spatial-macro-v4" or summary["max_score"] != 100:
+        raise ValueError("Expected a verified v4 summary")
+    points = 90 * Fraction(str(summary["overall_score"])) / 100 + 10 * fraction(run, 10)
+    return {
+        **summary,
+        "date": max(summary["date"], run["date"]),
+        "scoring_version": SCORING_VERSION,
+        "overall_score": int(points * 100 + Fraction(1, 2)) / 100,
+        "datasets": {**summary["datasets"], "print3d": run["dataset"]},
+        "print3d_harness": run["harness"],
+    }
+
+
+def public_summary(report, print3d=None):
     if not isinstance(report["additional_scores"], dict):
         raise ValueError("Missing additional task scores")
     fields = ("benchmark", "date", "model", "display_model", "harness", "harness_version",
@@ -54,18 +68,20 @@ def public_summary(report):
         key: {field: report["datasets"][key][field] for field in ("version", "dataset_sha256")}
         for key in ("fixed", "generated", "additional")
     }
-    public.update(scoring_version=SCORING_VERSION,
+    public.update(scoring_version="spatial-macro-v4",
                   overall_score=overall_score(report["scores"], report["additional_scores"]),
                   max_score=100)
-    return public
+    return add_print3d(public, print3d) if print3d is not None else public
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--print3d", type=Path, help="verified Print3D result with harness and dataset")
     args = parser.parse_args()
-    data = public_summary(json.loads(args.report.read_text(encoding="utf-8")))
+    print3d = json.loads(args.print3d.read_text(encoding="utf-8")) if args.print3d else None
+    data = public_summary(json.loads(args.report.read_text(encoding="utf-8")), print3d)
     args.output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

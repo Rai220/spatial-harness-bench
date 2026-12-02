@@ -1,6 +1,6 @@
 {
   "benchmark": "Spatial Harness Bench",
-  "date": "2026-11-24",
+  "date": "2026-12-02",
   "model": "openai/gpt-6-astra",
   "display_model": "Astra 6",
   "harness": "Claude Code",
@@ -23,9 +23,14 @@
     "additional": {
       "version": 1,
       "dataset_sha256": "fc8a021d4edfff12dcd6c401ca057d0094b8862e23b7700f9b9f5d66533a7ddd"
+    },
+    "print3d": {
+      "version": 5,
+      "dataset_sha256": "f24abddc7f2578a9844d6c04f5931692258d9a9ea951bb8ce8ae1ae3be120cb4"
     }
   },
-  "scoring_version": "spatial-macro-v4",
-  "overall_score": 84.6,
-  "max_score": 100
+  "scoring_version": "spatial-macro-v5",
+  "overall_score": 85.14,
+  "max_score": 100,
+  "print3d_harness": "Claude Code 2.1.278 · OpenRouter"
 }

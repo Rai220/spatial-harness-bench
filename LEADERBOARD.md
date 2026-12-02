@@ -1,27 +1,28 @@
 # Spatial Harness Bench · Лидерборд
 
-Обновлено 2026-11-24. [GitHub Pages](https://krestnikov.org/spatial-harness-bench/)
+Обновлено 2026-12-02. [GitHub Pages](https://krestnikov.org/spatial-harness-bench/)
 
-Четыре блока с ASCII, лабиринтами и SVG дают по 22 балла. Аркада даёт 1 балл, пять задач по дому — до 5. В AD&DBench четыре карты, поручение на память и экспедиция дают ещё до 6 баллов.
+Прежняя общая оценка даёт до 90 баллов. Десять заданий по 3D-печати добавляют по одному баллу за каждую принятую деталь. В столбце «Харнес» отдельно отмечены связки, где 3D-печать измерялась на другом харнесе или его версии.
 
 | Место | Модель | Харнес | Балл из 100 |
 | ---: | --- | --- | ---: |
-| 1 | GPT-6.2 Astra | Codex 0.171.0 · OpenAI | 99,00 |
-| 2 | Opus 5.5 · [Разбор ответов](https://krestnikov.org/spatial-harness-bench/answers/opus-claude-code-20261121/) | Claude Code 2.1.278 · OpenRouter | 92,40 |
-| 3 | DeepSeek V4.1 Flash | Claude Code 2.1.278 · OpenRouter | 87,45 |
-| 4 | Astra 6 | Claude Code 2.1.278 · OpenRouter | 84,60 |
-| 5 | Sonnet 5.5 | Claude Code 2.1.278 · OpenRouter | 62,84 |
-| 6 | GigaChat-4 | Pi 0.73.1 / 1.6.0 | 54,64 |
-| 7 | Haiku 5.5 | Claude Code 2.1.278 · OpenRouter | 51,79 |
+| 1 | GPT-6.2 Astra | Codex 0.171.0 · OpenAI / 3D · Claude Code 2.1.278 · OpenRouter | 99,10 |
+| 2 | Opus 5.5 · [Разбор ответов](https://krestnikov.org/spatial-harness-bench/answers/opus-claude-code-20261121/) | Claude Code 2.1.278 · OpenRouter | 91,16 |
+| 3 | DeepSeek V4.1 Flash | Claude Code 2.1.278 · OpenRouter | 88,71 |
+| 4 | Astra 6 | Claude Code 2.1.278 · OpenRouter | 85,14 |
+| 5 | Sonnet 5.5 | Claude Code 2.1.278 · OpenRouter | 61,56 |
+| 6 | Haiku 5.5 | Claude Code 2.1.278 · OpenRouter / 3D · Claude Code 2.1.333 · OpenRouter | 54,61 |
+| 7 | GigaChat-4 | Pi 0.73.1 / 1.6.0 / 3D · Pi 1.6.1 | 51,18 |
 
 [Поэтажные планы](README.md#building) · [Задачи AD&DBench](README.md#adnd)
 
 ## Примеры задач
 
-В пяти задачах модель работает с рисунками, комнатами лабиринта и записью игры. Попробуйте ответить на вопросы по иллюстрациям.
+Модель работает с рисунками, комнатами лабиринта, записью игры и чертежами деталей.
 
 | Иллюстрация | Задача |
 | --- | --- |
+| <img src="docs/examples/print3d-duct.png" width="220" alt="Развёртка шаблона наклонной врезки в воздуховод."> | **3D-печать**<br>Модель по размерам строит OpenSCAD-файл шаблона. Что делать с вырезом, если он пересекает шов? |
 | <img src="docs/examples/ascii.svg" width="220" alt="Два рисунка из символов, сделанные GPT-6.2 Astra."> | **ASCII-рисунки**<br>Модель рисует десять предметов, а в новой сессии узнаёт их по силуэтам. Какие два предмета нарисовала Astra? |
 | <img src="docs/examples/maze.svg" width="220" alt="Карта 5×5 с флажком и увеличенная стартовая комната. Из неё открыты двери вперёд и вправо."> | **Лабиринт**<br>Модель видит только описание дверей в текущей комнате. Какой первый ход от зелёной точки ведёт к флажку кратчайшим путём? |
 | <img src="docs/examples/rotation.svg" width="220" alt="Квадрат из четырёх клеток до и после поворота по часовой стрелке."> | **Повороты на поле SVG**<br>Модель следит за своими SVG-рисунками при сдвигах и поворотах. Где окажется парусник после поворота квадрата на 90° по часовой стрелке? |

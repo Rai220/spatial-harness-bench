@@ -25,7 +25,7 @@ class Block:
     options: tuple[str, ...] = ()
 
 
-def catalog(*, include_tooling=False):
+def catalog(*, include_tooling=True):
     blocks = [
         Block("ascii_recall.assigned", "ascii_recall", "file", ("--objects", "assigned")),
         Block("ascii_recall.free", "ascii_recall", "file"),
@@ -342,7 +342,7 @@ def main(argv=None):
         parser.error("invalid Docker image name")
     try:
         selectors = {item.strip() for item in (args.select or "").split(",")}
-        blocks = select(args.select, catalog(include_tooling="print3d.tooling" in selectors))
+        blocks = select(args.select, catalog(include_tooling=args.select is None or "print3d.tooling" in selectors))
         for block in blocks:
             if block.mode in {"source", "session"} and not args.agent:
                 raise ValueError(f"{block.name} needs a {block.mode} transport; the selected CLI has none")

@@ -29,7 +29,7 @@ def main():
     from .grade import grade
     seed = args.seed if args.seed is not None else secrets.randbits(63)
     cases = make_cases(seed, args.level, tooling=args.tooling)
-    identity = {"task": "print3d", "version": 4 if args.tooling else 2, "seed": seed,
+    identity = {"task": "print3d", "version": 5 if args.tooling else 2, "seed": seed,
                 "mode": "tooling" if args.tooling else "drawing"}
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)

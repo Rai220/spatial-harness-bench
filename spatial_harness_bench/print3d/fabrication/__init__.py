@@ -1,13 +1,13 @@
 """Fabrication-tooling drawings, in the numbered order of the exercise."""
 
 from . import (
+    bayonet_contact,
     drill_guide,
     duct_pattern,
     folded_nest,
     follower_shoe,
     forming_block,
     keyed_comb,
-    laminated_master,
     parting_insert,
     trim_guide,
     weld_saddle,
@@ -23,5 +23,5 @@ TOOLING = (
     trim_guide.case,
     keyed_comb.case,
     follower_shoe.case,
-    laminated_master.case,
+    bayonet_contact.case,
 )

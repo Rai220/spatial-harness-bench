@@ -663,15 +663,15 @@ uv run python -m spatial_harness_bench.building --output runs/building-01 -- \
 | 7 | Направляющая подрезки | Сопряжение разных профилей на косом стыке и две установки пилы |
 | 8 | Съёмная гребёнка | Порядок хода прижимов, люфт привода и направление извлечения |
 | 9 | Башмак контрольной каретки | Два кулачка рычажного механизма и пять рабочих проходов |
-| 10 | Байонетная мастер-втулка | Полные ходы двух встречных калибров и дискретные углы реза каждой пластины |
+| 10 | Мастер-втулка байонета | Восстановление движения двух головок по измерениям штифтов и расчёт прохода наклонных кулачков |
 
-В общем раннере выберите `--select print3d.tooling`. Для запуска и перепроверки через CLI семейства добавьте `--tooling`. У всех участников сравнительного прогона должен быть один и тот же `--seed`. Каждый из десяти файлов приносит до одного балла по общему геометрическому оценщику Print3D.
+В этой редакции отчёт оснастки содержит `version` со значением 5. В общем раннере выберите `--select print3d.tooling`. Для запуска и перепроверки через CLI семейства добавьте `--tooling`. У всех участников сравнительного прогона должен быть один и тот же `--seed`. Каждый из десяти файлов приносит до одного балла по общему геометрическому оценщику Print3D.
 
 ```bash
-.venv/bin/python -m spatial_harness_bench.print3d --tooling --seed 17 \
+.venv/bin/python -m spatial_harness_bench.print3d --tooling --seed 787872996 \
   --output runs/tooling -- "$ROOM_LAUNCHER" "${agent[@]}"
-.venv/bin/python -m spatial_harness_bench.print3d --tooling --seed 17 --level 1 \
-  --grade runs/tooling/01/room/model.scad --output runs/tooling-recheck
+.venv/bin/python -m spatial_harness_bench.print3d --tooling --seed 787872996 --level 10 \
+  --grade runs/tooling/10/room/model.scad --output runs/tooling-recheck
 ```
 
 ## Повторы и доверительные интервалы

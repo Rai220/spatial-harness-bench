@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from hashlib import sha256
 from itertools import combinations, product
 import importlib.util
 import json
@@ -38,6 +39,19 @@ class Drawings(unittest.TestCase):
                 self.assertEqual([case], suite(17, case.level, tooling=True))
                 self.assertNotEqual(case.instructions(), different.instructions())
                 self.assertNotEqual(case.reference, case.mutant)
+
+    def test_bayonet_matches_frozen_contact_survey(self):
+        from spatial_harness_bench.print3d.fabrication.bayonet_contact import other_mutant
+
+        seed = 787872996
+        part, = suite(seed, 10, tooling=True)
+        for text, digest in (
+            (part.instructions(), "e10e1705fd7d4e04d9eb1f2740a2cb9114b021166844c1199b6bfd4909b6384b"),
+            (part.reference, "b4636630e4ed5f12a6008e1ff3e685e2411193b115e57b85a2c6d78c788482dd"),
+            (part.mutant, "6f877044da0e37ef3ce759f2d5bf12a3c27a665cbf9a70bd17a5303e5d1ed3ea"),
+            (other_mutant(seed), "8d03afa9d13d85d3950319927dbda35f009fae13a4498289e97bb640a4f408af"),
+        ):
+            self.assertEqual(sha256(text.encode()).hexdigest(), digest)
 
     def test_third_view_resolves_a_depth_reflection(self):
         # Recover only from the supplied manufacturing drawing and its catalogue.
@@ -180,14 +194,17 @@ class MeshGrading(unittest.TestCase):
     def test_tooling_cli_grades_the_selected_workshop_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            part = suite(17, 8, tooling=True)[0]
+            part = suite(787872996, 10, tooling=True)[0]
             submission = directory / "model.scad"
             submission.write_text(part.reference)
-            cmd = [sys.executable, "-m", "spatial_harness_bench.print3d", "--seed", "17", "--level", "8",
+            cmd = [sys.executable, "-m", "spatial_harness_bench.print3d", "--seed", "787872996", "--level", "10",
                    "--tooling", "--grade", str(submission), "--output", str(directory / "result")]
             result = json.loads(subprocess.check_output(cmd))
             self.assertEqual(result["mode"], "tooling")
-            self.assertEqual(result["levels"], {"8": 1})
+            self.assertEqual(result["version"], 5)
+            self.assertEqual(result["levels"], {"10": 1})
+            level = json.loads((directory / "result" / "10" / "result.json").read_text())
+            self.assertEqual((level["mode"], level["version"]), ("tooling", 5))
 
     def test_fabrication_tooling_controls(self):
         from spatial_harness_bench.print3d.grade import grade

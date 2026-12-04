@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import select
 import signal
 import subprocess
 import sys
@@ -16,26 +15,17 @@ import time
 from typing import Any
 
 from ..gateway import gateway_failure, tail
+from ..jsonl import _Lines, _send, _unique_pairs, _write_private
 from ..maze import MAX_RESPONSES_PER_MOVE
 from . import DEFAULT_MAX_TURNS, VERSION
 from .engine import ENGINE_VERSION, Game, SYSTEM_PROMPT
 
-MAX_LINE = 65536
 INSTRUCTIONS = SYSTEM_PROMPT + "\n" + (
     'Return one JSON object per turn, wrapped as {"action": ACTION}. '
     'The ACTION must contain exactly its required fields. Invalid actions use a turn. '
     'The adapter may provide tools for notes and maps, subject to its settings. Only '
     'observed information is available. This is a short exploratory task, not a calibrated score.'
 )
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError("duplicate key")
-        out[key] = value
-    return out
 
 
 def canonical_decision(line: bytes, observation: dict[str, Any]) -> dict[str, Any]:
@@ -66,48 +56,6 @@ def canonical_decision(line: bytes, observation: dict[str, Any]) -> dict[str, An
     except (TypeError, ValueError, RecursionError, UnicodeDecodeError):
         pass
     return {"type": "invalid"}
-
-
-class _Lines:
-    """Bound line length and waiting time without blocking on partial adapter output."""
-    def __init__(self, stream):
-        self.stream = stream
-        self.buffer = b""
-
-    def read(self, timeout: float) -> bytes:
-        deadline = time.monotonic() + timeout
-        while b"\n" not in self.buffer:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self.stream], [], [], remaining)[0]:
-                raise TimeoutError("adapter timed out")
-            part = os.read(self.stream.fileno(), 4096)
-            if not part:
-                raise EOFError("adapter closed output")
-            self.buffer += part
-            if len(self.buffer) > MAX_LINE:
-                raise ValueError("adapter output exceeds limit")
-        line, self.buffer = self.buffer.split(b"\n", 1)
-        return line
-
-
-def _send(stream, data: bytes, deadline: float) -> None:
-    """Write a complete request without blocking past the turn deadline."""
-    written = 0
-    while written < len(data):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([], [stream], [], remaining)[1]:
-            raise TimeoutError("adapter did not read input")
-        try:
-            written += os.write(stream.fileno(), data[written:])
-        except BlockingIOError:
-            continue
-
-
-def _write_private(path: Path, data: dict[str, Any]) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
 
 
 def run(seed: str, max_turns: int, command: list[str], output: Path, *, timeout: float = 120) -> dict[str, Any]:

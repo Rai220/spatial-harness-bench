@@ -16,6 +16,7 @@ _FAMILIES = (
     "building",
     "engineering_geometry",
     "maze",
+    "measurement",
     "paperfold",
     "print3d",
     "svg_recall",

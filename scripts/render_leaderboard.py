@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 REPO = "https://github.com/Rai220/spatial-harness-bench"
 SITE = "https://krestnikov.org/spatial-harness-bench/"
+TIME_SENSE = "spatial_harness_bench/time_sense/README.md"
 METHOD = ("Прежняя общая оценка даёт до 90 баллов. Десять заданий по 3D-печати добавляют "
           "по одному баллу за каждую принятую деталь. В столбце «Харнес» отдельно отмечены "
           "связки, где 3D-печать измерялась на другом харнесе или его версии.")
@@ -122,7 +123,8 @@ def main():
     html_examples, example_lines = examples()
     markdown = ["# Spatial Harness Bench · Лидерборд", "", f"Обновлено {updated}. [GitHub Pages]({SITE})", "", METHOD, "",
                 *table_lines, "", "[Поэтажные планы](README.md#building) · "
-                "[Задачи AD&DBench](README.md#adnd)", "", *example_lines]
+                "[Задачи AD&DBench](README.md#adnd) · "
+                f"[Time Sense · 10 задач на время]({TIME_SENSE})", "", *example_lines]
     page = f'''<!doctype html>
 <html lang="ru">
 <head>
@@ -137,7 +139,7 @@ def main():
 <main><div class="intro"><h1>Лидерборд</h1><p>Обновлено <time datetime="{updated}">{updated}</time>.</p></div>
 {html_table}
 <p>{METHOD} <a href="{REPO}#общая-оценка">Методика</a></p>
-<p><a href="{REPO}#building">Поэтажные планы</a> · <a href="{REPO}#adnd">Задачи AD&amp;DBench</a></p>
+<p><a href="{REPO}#building">Поэтажные планы</a> · <a href="{REPO}#adnd">Задачи AD&amp;DBench</a> · <a href="{REPO}/blob/main/{TIME_SENSE}">Time Sense · 10 задач на время</a></p>
 {html_examples}</main>
 <footer><span>Spatial Harness Bench</span><a href="{REPO}/blob/main/LEADERBOARD.md">Таблица в репозитории</a></footer>
 </body></html>

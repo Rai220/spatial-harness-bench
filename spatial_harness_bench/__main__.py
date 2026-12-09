@@ -20,6 +20,7 @@ _FAMILIES = (
     "print3d",
     "svg_recall",
     "svg_scenes",
+    "time_sense",
 )
 _PACKAGE = "spatial_harness_bench"
 

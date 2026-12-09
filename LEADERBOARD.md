@@ -14,7 +14,7 @@
 | 6 | Haiku 5.5 | Claude Code 2.1.278 · OpenRouter / 3D · Claude Code 2.1.333 · OpenRouter | 54,61 |
 | 7 | GigaChat-4 | Pi 0.73.1 / 1.6.0 / 3D · Pi 1.6.1 | 51,18 |
 
-[Поэтажные планы](README.md#building) · [Задачи AD&DBench](README.md#adnd)
+[Поэтажные планы](README.md#building) · [Задачи AD&DBench](README.md#adnd) · [Time Sense · 10 задач на время](spatial_harness_bench/time_sense/README.md)
 
 ## Примеры задач
 

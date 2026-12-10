@@ -121,8 +121,12 @@ def main():
     updated = max(date.fromisoformat(run["date"]) for _, run in rows).isoformat()
     html_table, table_lines = table(rows)
     html_examples, example_lines = examples()
+    notes = [f"{run['display_model']}. {run['result_note']}"
+             for _, run in rows if run.get("result_note")]
+    markdown_notes = [line for note in notes for line in (note, "")]
+    html_notes = "".join(f"<p>{escape(note)}</p>\n" for note in notes)
     markdown = ["# Spatial Harness Bench · Лидерборд", "", f"Обновлено {updated}. [GitHub Pages]({SITE})", "", METHOD, "",
-                *table_lines, "", "[Поэтажные планы](README.md#building) · "
+                *table_lines, "", *markdown_notes, "[Поэтажные планы](README.md#building) · "
                 "[Задачи AD&DBench](README.md#adnd) · "
                 f"[Time Sense · 10 задач на время]({TIME_SENSE})", "", *example_lines]
     page = f'''<!doctype html>
@@ -138,7 +142,7 @@ def main():
 <nav aria-label="Навигация"><a href="{REPO}">GitHub</a></nav></header>
 <main><div class="intro"><h1>Лидерборд</h1><p>Обновлено <time datetime="{updated}">{updated}</time>.</p></div>
 {html_table}
-<p>{METHOD} <a href="{REPO}#общая-оценка">Методика</a></p>
+{html_notes}<p>{METHOD} <a href="{REPO}#общая-оценка">Методика</a></p>
 <p><a href="{REPO}#building">Поэтажные планы</a> · <a href="{REPO}#adnd">Задачи AD&amp;DBench</a> · <a href="{REPO}/blob/main/{TIME_SENSE}">Time Sense · 10 задач на время</a></p>
 {html_examples}</main>
 <footer><span>Spatial Harness Bench</span><a href="{REPO}/blob/main/LEADERBOARD.md">Таблица в репозитории</a></footer>

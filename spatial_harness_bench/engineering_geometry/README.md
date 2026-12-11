@@ -17,8 +17,8 @@
 
 | Публичный пример | До | После |
 | --- | --- | --- |
-| Добавить жилу на 10% пути от среднего центра к `core-c` (seed 2) | [input.svg](examples/add-core-2/input.svg) | [output.svg](examples/add-core-2/output.svg) |
-| Удалить `core-a` и заполнить её место изоляцией (seed 0) | [input.svg](examples/remove-core-0/input.svg) | [output.svg](examples/remove-core-0/output.svg) |
+| Добавить жилу на 10% пути от среднего центра к `core-c` (seed 2) | <a href="examples/add-core-2/input.svg"><img src="examples/add-core-2/input.svg" width="160" alt="Исходное сечение с тремя жилами"></a> | <a href="examples/add-core-2/output.svg"><img src="examples/add-core-2/output.svg" width="160" alt="Сечение с добавленной четвёртой жилой"></a> |
+| Удалить `core-a` и заполнить её место изоляцией (seed 0) | <a href="examples/remove-core-0/input.svg"><img src="examples/remove-core-0/input.svg" width="160" alt="Исходное сечение перед удалением жилы core-a"></a> | <a href="examples/remove-core-0/output.svg"><img src="examples/remove-core-0/output.svg" width="160" alt="Сечение с двумя жилами: место core-a заполнено изоляцией"></a> |
 
 Как источники механик использованы `tests/CASES.md` и `tests/eval/cases.ts` проекта [svg-geometry-agent](https://github.com/trashchenkov/svg-geometry-agent/tree/b4f3b1f1e1a5c4f9f876b5d7110e74e61e80298e). В его `src/geom.ts` и `src/ops.ts` разбираются круговые дуги и переносится общая граница; здесь вместо переноса сегментов сравниваются полные окружности после независимо выполненной правки. В `src/validate.ts` использовались растровые предупреждения о новых пересечениях и щелях. Отчёты в `tests/eval-results/` показали, зачем отдельно проверять положение новой жилы, физическое заполнение отверстия и удаление самого идентификатора. Исходные чертежи и ручные размеры не переносились. Старые прогоны не калибруют этот пилот.
 

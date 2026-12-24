@@ -11,6 +11,7 @@
   "drawing_seed": "3170149012674641413",
   "maze_suite_seed": "8278864541757570430",
   "run_profile": "medium-v1",
+  "reasoning_effort": "medium",
   "datasets": {
     "fixed": {
       "version": 1,
@@ -32,5 +33,6 @@
   "scoring_version": "spatial-macro-v5",
   "overall_score": 99.01,
   "max_score": 100,
-  "print3d_harness": "Antigravity CLI 1.6.4 · Google"
+  "print3d_harness": "Antigravity CLI 1.6.4 · Google",
+  "print3d_reasoning_effort": "medium"
 }

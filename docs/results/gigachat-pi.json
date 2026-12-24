@@ -34,5 +34,7 @@
   "scoring_version": "spatial-macro-v5",
   "overall_score": 51.18,
   "max_score": 100,
-  "print3d_harness": "Pi 1.6.1"
+  "print3d_harness": "Pi 1.6.1",
+  "reasoning_effort": "high",
+  "print3d_reasoning_effort": "medium"
 }

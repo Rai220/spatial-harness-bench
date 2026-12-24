@@ -28,6 +28,19 @@ class OverallScoreTests(unittest.TestCase):
         self.assertIn("<td>Codex 1.2.3 · OpenAI</td>", html)
         self.assertIn("| 1 | Example | Codex 1.2.3 · OpenAI | 72,50 |", markdown)
 
+    def test_known_reasoning_effort_is_rendered_for_main_and_split_print3d_harnesses(self):
+        same_3d = dict(display_model="A", harness="Antigravity CLI", harness_version="1.6.4",
+                       provider_label="Google", reasoning_effort="medium",
+                       print3d_harness="Antigravity CLI 1.6.4 · Google", print3d_reasoning_effort="medium",
+                       result_id="a", overall_score=100.0)
+        split_3d = dict(display_model="B", harness="Pi", harness_version="0.73.1 / 1.6.0",
+                        provider_label=None, reasoning_effort="high",
+                        print3d_harness="Pi 1.6.1", print3d_reasoning_effort="medium",
+                        result_id="b", overall_score=51.18)
+        _, markdown = table([(1, same_3d), (2, split_3d)])
+        self.assertIn("| 1 | A | Antigravity CLI 1.6.4 · Google · medium | 100,00 |", markdown)
+        self.assertIn("| 2 | B | Pi 0.73.1 / 1.6.0 · high / 3D · Pi 1.6.1 · medium | 51,18 |", markdown)
+
     def test_arcade_is_one_point_and_scene_sets_have_equal_weight(self):
         data = scores()
         data["05-arcade"]["score"] = 1

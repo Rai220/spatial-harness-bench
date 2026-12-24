@@ -32,5 +32,6 @@
   "scoring_version": "spatial-macro-v5",
   "overall_score": 54.61,
   "max_score": 100,
-  "print3d_harness": "Claude Code 2.1.333 · OpenRouter"
+  "print3d_harness": "Claude Code 2.1.333 · OpenRouter",
+  "print3d_reasoning_effort": "medium"
 }

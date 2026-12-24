@@ -44,7 +44,7 @@ def add_print3d(summary, run):
     if summary["scoring_version"] != "spatial-macro-v4" or summary["max_score"] != 100:
         raise ValueError("Expected a verified v4 summary")
     points = 90 * Fraction(str(summary["overall_score"])) / 100 + 10 * fraction(run, 10)
-    return {
+    merged = {
         **summary,
         "date": max(summary["date"], run["date"]),
         "scoring_version": SCORING_VERSION,
@@ -52,6 +52,9 @@ def add_print3d(summary, run):
         "datasets": {**summary["datasets"], "print3d": run["dataset"]},
         "print3d_harness": run["harness"],
     }
+    if "reasoning_effort" in run:
+        merged["print3d_reasoning_effort"] = run["reasoning_effort"]
+    return merged
 
 
 def public_summary(report, print3d=None):
@@ -61,7 +64,7 @@ def public_summary(report, print3d=None):
               "provider_label", "benchmark_source_commit", "benchmark_package_sha256",
               "drawing_seed", "maze_suite_seed")
     public = {field: report[field] for field in fields}
-    for optional in ("run_profile", "maze_source_commit", "additional_source_commit", "answer_gallery"):
+    for optional in ("run_profile", "reasoning_effort", "maze_source_commit", "additional_source_commit", "answer_gallery"):
         if optional in report:
             public[optional] = report[optional]
     public["datasets"] = {

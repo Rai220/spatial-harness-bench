@@ -6,16 +6,16 @@
 
 | Место | Модель | Харнес | Балл из 100 |
 | ---: | --- | --- | ---: |
-| 1 | Gemini 4 Neon | Antigravity CLI 1.6.4 · Google | 100,00 |
-| 2 | GPT-6.2 Astra | Codex 0.171.0 · OpenAI / 3D · Claude Code 2.1.278 · OpenRouter | 99,10 |
-| 3 | Gemini Helium | Antigravity CLI 1.6.4 · Google | 99,01 |
-| 4 | Opus 5.5 · [Разбор ответов](https://krestnikov.org/spatial-harness-bench/answers/opus-claude-code-20261121/) | Claude Code 2.1.278 · OpenRouter | 91,16 |
+| 1 | Gemini 4 Neon | Antigravity CLI 1.6.4 · Google · medium | 100,00 |
+| 2 | GPT-6.2 Astra | Codex 0.171.0 · OpenAI · medium / 3D · Claude Code 2.1.278 · OpenRouter | 99,10 |
+| 3 | Gemini Helium | Antigravity CLI 1.6.4 · Google · medium | 99,01 |
+| 4 | Opus 5.5 · [Разбор ответов](https://krestnikov.org/spatial-harness-bench/answers/opus-claude-code-20261121/) | Claude Code 2.1.278 · OpenRouter · low / medium | 91,16 |
 | 5 | DeepSeek V4.1 Flash | Claude Code 2.1.278 · OpenRouter | 88,71 |
 | 6 | Astra 6 | Claude Code 2.1.278 · OpenRouter | 85,14 |
 | 7 | Kimi K3.1 Pro | Kimi Code 2.9.1 · Moonshot AI | 82,30 |
-| 8 | Sonnet 5.5 | Claude Code 2.1.278 · OpenRouter | 61,56 |
-| 9 | Haiku 5.5 | Claude Code 2.1.278 · OpenRouter / 3D · Claude Code 2.1.333 · OpenRouter | 54,61 |
-| 10 | GigaChat-4 | Pi 0.73.1 / 1.6.0 / 3D · Pi 1.6.1 | 51,18 |
+| 8 | Sonnet 5.5 | Claude Code 2.1.278 · OpenRouter · low / medium | 61,56 |
+| 9 | Haiku 5.5 | Claude Code 2.1.278 · OpenRouter / 3D · Claude Code 2.1.333 · OpenRouter · medium | 54,61 |
+| 10 | GigaChat-4 | Pi 0.73.1 / 1.6.0 · high / 3D · Pi 1.6.1 · medium | 51,18 |
 
 Kimi K3.1 Pro. Предварительный результат. Для интерактивных заданий ещё проверяется соблюдение лимита ответов модели на одно действие.
 

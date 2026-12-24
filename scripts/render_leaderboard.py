@@ -88,11 +88,16 @@ def table(rows):
                 "| ---: | --- | --- | ---: |"]
     for place, run in rows:
         label = run["display_model"]
-        harness = f'{run["harness"]} {run["harness_version"]}'
+        base_harness = f'{run["harness"]} {run["harness_version"]}'
         if provider := run.get("provider_label"):
-            harness += f" · {provider}"
+            base_harness += f" · {provider}"
+        harness = base_harness
+        if effort := run.get("reasoning_effort"):
+            harness += f" · {effort}"
         print3d_harness = run.get("print3d_harness")
-        if print3d_harness and print3d_harness != harness:
+        if print3d_harness and print3d_harness != base_harness:
+            if print3d_effort := run.get("print3d_reasoning_effort"):
+                print3d_harness = f"{print3d_harness} · {print3d_effort}"
             harness += f" / 3D · {print3d_harness}"
         value = run["overall_score"]
         score = f"{value:.2f}".replace(".", ",")
